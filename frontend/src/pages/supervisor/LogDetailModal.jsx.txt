@@ -1,0 +1,474 @@
+import React, { useState } from 'react';
+import { Modal } from '../../components/common/Modal';
+import { OutcomeBadge, ShiftBadge } from '../../components/common/Badge';
+import { Button } from '../../components/common/Button';
+import { api } from '../../services/api';
+import { useAuth } from '../../context/AuthContext';
+import {
+  Calendar,
+  Clock,
+  User,
+  AlertTriangle,
+  MessageSquare,
+  Send,
+  CheckCircle2,
+  Layers,
+  Mail,
+} from 'lucide-react';
+
+// Fallback helper: Downloads an unsent .eml file that opens directly in Desktop Outlook with full HTML styling
+const downloadUnsentEml = (subject, htmlBody, filename) => {
+  const emlContent = [
+    `Subject: ${subject}`,
+    'X-Unsent: 1',
+    'MIME-Version: 1.0',
+    'Content-Type: text/html; charset=utf-8',
+    '',
+    htmlBody,
+  ].join('\r\n');
+
+  const blob = new Blob([emlContent], { type: 'message/rfc822;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${filename}.eml`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+};
+
+export function LogDetailModal({
+  isOpen,
+  onClose,
+  log,
+  isAdmin = false,
+  onCommentAdded,
+  onAcknowledged,
+}) {
+  const { user } = useAuth();
+  const [commentText, setCommentText] = useState('');
+  const [submittingComment, setSubmittingComment] = useState(false);
+  const [commentError, setCommentError] = useState('');
+
+  const [acknowledging, setAcknowledging] = useState(false);
+  const [ackError, setAckError] = useState('');
+
+  const [emailing, setEmailing] = useState(false);
+  const [emailStatus, setEmailStatus] = useState('');
+
+  if (!log) return null;
+
+  const displayId = log.log_id || `#${log.id}`;
+
+  const isAcknowledged =
+    log.handover_status === 'acknowledged' || !!log.acknowledged_by_name;
+
+  // STRICT RULE: Only the designated supervisor selected in "Acknowledge To" can click the button.
+  // Manoj (user.id) must match log.acknowledge_to_supervisor_id exactly.
+  const canLoggedSupervisorAcknowledge =
+    !isAcknowledged &&
+    !isAdmin &&
+    user?.role === 'supervisor' &&
+    log.acknowledge_to_supervisor_id === user.id;
+
+  const taskList =
+    Array.isArray(log.tasks) && log.tasks.length > 0
+      ? log.tasks
+      : [
+          {
+            id: 0,
+            task_order: 1,
+            task_description: log.task_description,
+            target_description: log.target_description,
+            target_outcome: log.target_outcome,
+            reason_not_achieved: log.reason_not_achieved,
+            responsible_person: log.responsible_person,
+            next_shift_instructions: log.next_shift_instructions,
+          },
+        ];
+
+  const handleMarkAsAcknowledge = async () => {
+    setAcknowledging(true);
+    setAckError('');
+    try {
+      await api.acknowledgeHandover(log.id, {
+        notes: 'Marked as Acknowledged',
+      });
+      if (onAcknowledged) {
+        await onAcknowledged(log.id);
+      } else if (onCommentAdded) {
+        await onCommentAdded(log.id);
+      }
+    } catch (err) {
+      setAckError(err.message || 'Failed to mark shift log as acknowledged.');
+    } finally {
+      setAcknowledging(false);
+    }
+  };
+
+  const handleEmailLog = async () => {
+    setEmailing(true);
+    setEmailStatus('');
+    setAckError('');
+    try {
+      const res = await api.generateEmailDraft(log.id);
+
+      // Also copy the rich HTML template to clipboard as a bonus convenience
+      if (navigator.clipboard && window.ClipboardItem && res.html_body) {
+        try {
+          const htmlBlob = new Blob([res.html_body], { type: 'text/html' });
+          const textBlob = new Blob([res.subject], { type: 'text/plain' });
+          await navigator.clipboard.write([
+            new window.ClipboardItem({
+              'text/html': htmlBlob,
+              'text/plain': textBlob,
+            }),
+          ]);
+        } catch {
+          // Ignore clipboard permission errors
+        }
+      }
+
+      if (res.launched_in_outlook) {
+        setEmailStatus('Opened formatted Shift Log template directly in Desktop Outlook.');
+      } else if (res.html_body) {
+        // Fallback: open unsent .eml draft which opens natively in Outlook with full HTML styling
+        downloadUnsentEml(
+          res.subject,
+          res.html_body,
+          `Shift_Log_${res.log_id || log.id}`
+        );
+        setEmailStatus(
+          'Downloaded Outlook Email Draft (.eml) & copied template to clipboard!'
+        );
+      }
+    } catch (err) {
+      setAckError(err.message || 'Failed to generate formatted email template.');
+    } finally {
+      setEmailing(false);
+    }
+  };
+
+  const handleAddComment = async (e) => {
+    e.preventDefault();
+    if (!commentText.trim()) return;
+
+    setSubmittingComment(true);
+    setCommentError('');
+    try {
+      await api.addAdminComment(log.id, commentText.trim());
+      setCommentText('');
+      if (onCommentAdded) onCommentAdded(log.id);
+    } catch (err) {
+      setCommentError(err.message || 'Failed to add comment.');
+    } finally {
+      setSubmittingComment(false);
+    }
+  };
+
+  return (
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      title={`Shift Log ${displayId}`}
+      subtitle={`${log.department_name} (${log.department_code}) • ${log.shift_date}`}
+      maxWidth="max-w-5xl"
+    >
+      <div className="space-y-6 text-xs">
+        {ackError && (
+          <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-status-error text-xs">
+            {ackError}
+          </div>
+        )}
+
+        {emailStatus && (
+          <div className="p-3 rounded-lg bg-green-50 border border-green-200 text-primary font-medium text-xs flex items-center">
+            <CheckCircle2 className="w-4 h-4 mr-1.5 text-action flex-shrink-0" />
+            <span>{emailStatus}</span>
+          </div>
+        )}
+
+        {/* Key Attributes Header Card */}
+        <div className="p-4 bg-gray-50 rounded-xl border border-app-border space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div>
+              <div className="text-app-muted flex items-center mb-1">
+                <Calendar className="w-3.5 h-3.5 mr-1 text-primary" />
+                <span>Shift Date</span>
+              </div>
+              <div className="font-bold text-app-text">{log.shift_date}</div>
+            </div>
+
+            <div>
+              <div className="text-app-muted flex items-center mb-1">
+                <Clock className="w-3.5 h-3.5 mr-1 text-primary" />
+                <span>Shift Period</span>
+              </div>
+              <ShiftBadge shift={log.shift_type} />
+            </div>
+
+            <div>
+              <div className="text-app-muted flex items-center mb-1">
+                <User className="w-3.5 h-3.5 mr-1 text-primary" />
+                <span>Supervisor</span>
+              </div>
+              <div className="font-bold text-app-text">{log.supervisor_name}</div>
+            </div>
+
+            <div>
+              <div className="text-app-muted flex items-center mb-1">
+                <CheckCircle2 className="w-3.5 h-3.5 mr-1 text-primary" />
+                <span>Acknowledge Status</span>
+              </div>
+              {isAcknowledged ? (
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-green-50 text-primary border border-green-200">
+                  <CheckCircle2 className="w-3 h-3 mr-1 text-action" />
+                  Acknowledged
+                </span>
+              ) : (
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                  <Clock className="w-3 h-3 mr-1 text-accent" />
+                  Pending Acknowledge
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Acknowledge To + Mark as Acknowledge Button Row */}
+          <div className="pt-3 border-t border-gray-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-6">
+              <div>
+                <div className="text-app-muted flex items-center mb-0.5">
+                  <User className="w-3.5 h-3.5 mr-1 text-accent" />
+                  <span>Acknowledge To</span>
+                </div>
+                <div className="font-bold text-app-text">
+                  {log.acknowledge_to_name || 'Unassigned'}
+                </div>
+              </div>
+
+              {isAcknowledged && (
+                <div>
+                  <div className="text-app-muted flex items-center mb-0.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 mr-1 text-action" />
+                    <span>Acknowledged By</span>
+                  </div>
+                  <div className="font-bold text-primary">
+                    {log.acknowledged_by_name || log.acknowledge_to_name}
+                    {log.acknowledged_at && (
+                      <span className="font-normal text-app-muted ml-1.5 text-[11px]">
+                        ({new Date(log.acknowledged_at).toLocaleString()})
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Mark as Acknowledge Button */}
+            <div>
+              {!isAcknowledged ? (
+                canLoggedSupervisorAcknowledge ? (
+                  <Button
+                    type="button"
+                    variant="action"
+                    size="sm"
+                    icon={CheckCircle2}
+                    loading={acknowledging}
+                    onClick={handleMarkAsAcknowledge}
+                    className="shadow-sm"
+                  >
+                    Mark as Acknowledge
+                  </Button>
+                ) : (
+                  log.acknowledge_to_name && (
+                    <div className="text-[11px] text-amber-600 font-medium italic">
+                      Waiting for {log.acknowledge_to_name} to acknowledge
+                    </div>
+                  )
+                )
+              ) : (
+                <div className="inline-flex items-center px-3 py-1.5 rounded-lg bg-green-50 border border-green-200 text-primary font-semibold text-xs">
+                  <CheckCircle2 className="w-4 h-4 mr-1.5 text-action" />
+                  <span>
+                    Acknowledged by {log.acknowledged_by_name || log.acknowledge_to_name}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Overall Shift Target Outcome Pill */}
+        <div className="flex items-center justify-between p-3 rounded-lg border border-app-border bg-white shadow-sm">
+          <span className="font-semibold text-app-text">
+            Overall Shift Outcome ({taskList.length} Task{taskList.length > 1 ? 's' : ''}):
+          </span>
+          <OutcomeBadge outcome={log.target_outcome} />
+        </div>
+
+        {/* All Tasks in this Shift Log */}
+        <div className="space-y-3">
+          <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-wider text-app-muted">
+            <Layers className="w-4 h-4 text-primary" />
+            <span>Recorded Shift Tasks ({taskList.length})</span>
+          </div>
+
+          {taskList.map((task, idx) => (
+            <div
+              key={task.id || idx}
+              className="p-4 rounded-xl border border-app-border bg-white space-y-3 shadow-sm"
+            >
+              <div className="flex items-center justify-between border-b border-gray-100 pb-2">
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-primary/10 text-primary">
+                  Task #{idx + 1}
+                </span>
+                <OutcomeBadge outcome={task.target_outcome} />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <h5 className="font-bold text-[11px] uppercase tracking-wider text-app-muted mb-1">
+                    KPI
+                  </h5>
+                  <p className="text-app-text whitespace-pre-wrap leading-relaxed">
+                    {task.task_description}
+                  </p>
+                </div>
+
+                <div>
+                  <h5 className="font-bold text-[11px] uppercase tracking-wider text-app-muted mb-1">
+                    Task/Information
+                  </h5>
+                  <p className="text-app-text whitespace-pre-wrap leading-relaxed">
+                    {task.target_description}
+                  </p>
+                </div>
+              </div>
+
+              {task.target_outcome === 'not_achieved' && (
+                <div className="p-3 rounded-lg bg-orange-50/70 border border-orange-200 space-y-2">
+                  <div className="flex items-center text-accent font-bold text-xs">
+                    <AlertTriangle className="w-3.5 h-3.5 mr-1.5" />
+                    <span>Task #{idx + 1} Incomplete Target Details</span>
+                  </div>
+                  <div>
+                    <span className="font-semibold text-gray-700">Reason Not Achieved: </span>
+                    <span className="text-app-text">{task.reason_not_achieved}</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                    <div className="p-2 bg-white rounded border border-orange-200">
+                      <span className="font-semibold text-gray-700 block text-[11px]">
+                        Responsible Person:
+                      </span>
+                      <span className="font-medium text-app-text">
+                        {task.responsible_person}
+                      </span>
+                    </div>
+                    <div className="p-2 bg-white rounded border border-orange-200">
+                      <span className="font-semibold text-gray-700 block text-[11px]">
+                        Next Shift Instructions:
+                      </span>
+                      <span className="font-medium text-app-text">
+                        {task.next_shift_instructions}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+
+        {/* Overall Shift Briefing Summary */}
+        <div className="p-4 rounded-xl border border-app-border bg-white">
+          <h4 className="font-bold text-app-text text-xs uppercase tracking-wider text-app-muted mb-1.5">
+            Shift Briefing &amp; Operational Summary
+          </h4>
+          <p className="text-app-text whitespace-pre-wrap leading-relaxed">
+            {log.briefing_summary}
+          </p>
+        </div>
+
+        {/* Administrative Comments */}
+        <div className="p-4 rounded-xl bg-gray-50 border border-app-border space-y-3">
+          <div className="flex items-center text-app-text font-bold text-xs">
+            <MessageSquare className="w-4 h-4 mr-1.5 text-primary" />
+            <span>
+              Administrative Guidance &amp; Feedback ({log.comments?.length || 0})
+            </span>
+          </div>
+
+          {log.comments && log.comments.length > 0 ? (
+            <div className="space-y-2">
+              {log.comments.map((comment) => (
+                <div
+                  key={comment.id}
+                  className="p-3 rounded-lg bg-white border border-app-border"
+                >
+                  <div className="flex items-center justify-between text-[11px] text-app-muted mb-1">
+                    <span className="font-bold text-app-text">
+                      {comment.admin_name} ({comment.admin_username})
+                    </span>
+                    <span>{new Date(comment.created_at).toLocaleString()}</span>
+                  </div>
+                  <p className="text-app-text leading-relaxed">{comment.comment_text}</p>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-app-muted text-[11px] italic">
+              No administrative comments attached to this record.
+            </p>
+          )}
+
+          {isAdmin && (
+            <form onSubmit={handleAddComment} className="pt-2 border-t border-app-border">
+              {commentError && (
+                <div className="text-xs text-status-error mb-2">{commentError}</div>
+              )}
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  required
+                  value={commentText}
+                  onChange={(e) => setCommentText(e.target.value)}
+                  placeholder="Add administrative feedback or direction..."
+                  className="flex-1 px-3 py-1.5 text-xs rounded-lg border border-app-border bg-white focus:outline-none focus:ring-2 focus:ring-primary"
+                />
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  loading={submittingComment}
+                  icon={Send}
+                >
+                  Post
+                </Button>
+              </div>
+            </form>
+          )}
+        </div>
+
+        {/* Footer with Close and Email Buttons */}
+        <div className="flex justify-end items-center gap-2 pt-2">
+          <Button
+            type="button"
+            variant="action"
+            size="md"
+            icon={Mail}
+            loading={emailing}
+            onClick={handleEmailLog}
+            className="shadow-sm"
+          >
+            Email Log
+          </Button>
+          <Button type="button" variant="secondary" size="md" onClick={onClose}>
+            Close
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}

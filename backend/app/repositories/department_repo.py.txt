@@ -1,0 +1,23 @@
+"""Department Repository
+
+Queries departments table with parameterized SQL.
+"""
+import sqlite3
+from typing import List, Optional
+
+
+class DepartmentRepository:
+    @staticmethod
+    def list_active(conn: sqlite3.Connection) -> List[sqlite3.Row]:
+        query = """
+            SELECT id, name, code, is_active, created_at
+            FROM departments
+            WHERE is_active = 1
+            ORDER BY name ASC;
+        """
+        return conn.execute(query).fetchall()
+
+    @staticmethod
+    def get_by_id(conn: sqlite3.Connection, dept_id: int) -> Optional[sqlite3.Row]:
+        query = "SELECT id, name, code, is_active, created_at FROM departments WHERE id = ?;"
+        return conn.execute(query, (dept_id,)).fetchone()

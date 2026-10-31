@@ -1,0 +1,594 @@
+import React, { useState, useEffect } from 'react';
+import { Modal } from '../../components/common/Modal';
+import { Button } from '../../components/common/Button';
+import { api } from '../../services/api';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Plus,
+  Trash2,
+  Layers,
+} from 'lucide-react';
+
+const createEmptyTask = () => ({
+  task_description: '',
+  target_description: '',
+  target_outcome: 'achieved',
+  reason_not_achieved: '',
+  responsible_person: '',
+  next_shift_instructions: '',
+});
+
+export function LogFormModal({
+  isOpen,
+  onClose,
+  onSuccess,
+  editLog = null,
+  assignedDeptId = null,
+  pendingHandovers = [],
+}) {
+  const isEditing = !!editLog;
+
+  const getTodayDate = () => {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+
+  const [departments, setDepartments] = useState([]);
+  const [departmentId, setDepartmentId] = useState(assignedDeptId || 1);
+  const [shiftDate, setShiftDate] = useState(getTodayDate());
+  const [shiftType, setShiftType] = useState('first');
+  const [briefingSummary, setBriefingSummary] = useState('');
+
+  // Dynamic list of tasks inside this single shift log
+  const [tasks, setTasks] = useState([createEmptyTask()]);
+
+  // Track already-logged shifts for the selected (departmentId, shiftDate)
+  const [existingShiftsForDate, setExistingShiftsForDate] = useState({});
+
+  // Department supervisors for Acknowledge To
+  const [departmentSupervisors, setDepartmentSupervisors] = useState([]);
+  const [acknowledgeToSupervisorId, setAcknowledgeToSupervisorId] = useState('');
+
+  const [loading, setLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
+
+  useEffect(() => {
+    api
+      .getDepartments()
+      .then((depts) => {
+        setDepartments(depts);
+        if (assignedDeptId) setDepartmentId(assignedDeptId);
+        else if (depts.length > 0) setDepartmentId(depts[0].id);
+      })
+      .catch(() => { });
+  }, [assignedDeptId]);
+
+  useEffect(() => {
+    if (departmentId) {
+      api
+        .getDepartmentSupervisors(departmentId)
+        .then((sups) => setDepartmentSupervisors(sups))
+        .catch(() => setDepartmentSupervisors([]));
+    }
+  }, [departmentId]);
+
+  // Check which shifts already have a log on the chosen date so no duplicate shift log is created
+  useEffect(() => {
+    if (!isOpen || isEditing || !departmentId || !shiftDate) return;
+
+    api
+      .getShiftLogs({
+        department_id: departmentId,
+        shift_date: shiftDate,
+        page: 1,
+        page_size: 10,
+      })
+      .then((res) => {
+        const map = {};
+        (res.items || []).forEach((item) => {
+          map[item.shift_type] = item.log_id || `#${item.id}`;
+        });
+        setExistingShiftsForDate(map);
+
+        // Automatically pick the first available shift that isn't logged yet
+        const order = ['first', 'second', 'third'];
+        const available = order.find((s) => !map[s]);
+        if (available && map[shiftType]) {
+          setShiftType(available);
+        }
+      })
+      .catch(() => {
+        setExistingShiftsForDate({});
+      });
+  }, [isOpen, isEditing, departmentId, shiftDate]);
+
+  useEffect(() => {
+    if (editLog) {
+      setDepartmentId(editLog.department_id);
+      setShiftDate(editLog.shift_date);
+      setShiftType(editLog.shift_type);
+      setBriefingSummary(editLog.briefing_summary || '');
+      setAcknowledgeToSupervisorId(
+        editLog.acknowledge_to_supervisor_id
+          ? String(editLog.acknowledge_to_supervisor_id)
+          : ''
+      );
+
+      if (Array.isArray(editLog.tasks) && editLog.tasks.length > 0) {
+        setTasks(
+          editLog.tasks.map((t) => ({
+            task_description: t.task_description || '',
+            target_description: t.target_description || '',
+            target_outcome: t.target_outcome || 'achieved',
+            reason_not_achieved: t.reason_not_achieved || '',
+            responsible_person: t.responsible_person || '',
+            next_shift_instructions: t.next_shift_instructions || '',
+          }))
+        );
+      } else {
+        setTasks([
+          {
+            task_description: editLog.task_description || '',
+            target_description: editLog.target_description || '',
+            target_outcome: editLog.target_outcome || 'achieved',
+            reason_not_achieved: editLog.reason_not_achieved || '',
+            responsible_person: editLog.responsible_person || '',
+            next_shift_instructions: editLog.next_shift_instructions || '',
+          },
+        ]);
+      }
+    } else {
+      setShiftDate(getTodayDate());
+      setShiftType('first');
+      setBriefingSummary('');
+      setAcknowledgeToSupervisorId('');
+      setTasks([createEmptyTask()]);
+    }
+    setErrorMessage('');
+  }, [editLog, isOpen]);
+
+  const handleTaskChange = (index, field, value) => {
+    setTasks((prev) =>
+      prev.map((task, idx) => (idx === index ? { ...task, [field]: value } : task))
+    );
+  };
+
+  const handleAddTask = () => {
+    setTasks((prev) => [...prev, createEmptyTask()]);
+  };
+
+  const handleRemoveTask = (index) => {
+    if (tasks.length <= 1) return;
+    setTasks((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const allShiftsRegistered =
+    !isEditing &&
+    existingShiftsForDate.first &&
+    existingShiftsForDate.second &&
+    existingShiftsForDate.third;
+
+  const selectedShiftAlreadyExists =
+    !isEditing && existingShiftsForDate[shiftType];
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setErrorMessage('');
+
+    if (selectedShiftAlreadyExists) {
+      setErrorMessage(
+        `A shift log for ${shiftType.toUpperCase()} Shift on ${shiftDate} already exists (Log ${existingShiftsForDate[shiftType]}). Please edit the existing shift log to add more tasks.`
+      );
+      return;
+    }
+
+    if (!acknowledgeToSupervisorId) {
+      setErrorMessage('Please select a designated supervisor in the Acknowledge To dropdown.');
+      return;
+    }
+
+    if (!briefingSummary.trim()) {
+      setErrorMessage('Please enter the overall Shift Briefing / Summary.');
+      return;
+    }
+
+    for (let i = 0; i < tasks.length; i++) {
+      const t = tasks[i];
+      if (!t.task_description.trim() || !t.target_description.trim()) {
+        setErrorMessage(
+          `Task #${i + 1}: Please fill in both Task Description and Target Description.`
+        );
+        return;
+      }
+      if (t.target_outcome === 'not_achieved') {
+        if (
+          !t.reason_not_achieved.trim() ||
+          !t.responsible_person.trim() ||
+          !t.next_shift_instructions.trim()
+        ) {
+          setErrorMessage(
+            `Task #${i + 1}: When a target is NOT achieved, the reason, responsible person, and next shift instructions are mandatory.`
+          );
+          return;
+        }
+      }
+    }
+
+    const formattedTasks = tasks.map((t) => ({
+      task_description: t.task_description.trim(),
+      target_description: t.target_description.trim(),
+      target_outcome: t.target_outcome,
+      reason_not_achieved:
+        t.target_outcome === 'not_achieved' ? t.reason_not_achieved.trim() : null,
+      responsible_person:
+        t.target_outcome === 'not_achieved' ? t.responsible_person.trim() : null,
+      next_shift_instructions:
+        t.target_outcome === 'not_achieved'
+          ? t.next_shift_instructions.trim()
+          : null,
+    }));
+
+    setLoading(true);
+    try {
+      if (isEditing) {
+        await api.updateShiftLog(editLog.id, {
+          briefing_summary: briefingSummary.trim(),
+          tasks: formattedTasks,
+          acknowledge_to_supervisor_id: Number(acknowledgeToSupervisorId),
+        });
+      } else {
+        await api.createShiftLog({
+          department_id: Number(departmentId),
+          shift_date: shiftDate,
+          shift_type: shiftType,
+          briefing_summary: briefingSummary.trim(),
+          tasks: formattedTasks,
+          acknowledge_to_supervisor_id: Number(acknowledgeToSupervisorId),
+        });
+      }
+
+      onSuccess();
+      onClose();
+    } catch (err) {
+      setErrorMessage(
+        err.message || 'Failed to submit shift log. Please verify the inputs.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      title={isEditing ? 'Edit Shift Log & Tasks' : 'Register New Shift Log'}
+      subtitle={
+        isEditing
+          ? `Modifying Log ${editLog.log_id || `#${editLog.id}`} — Add or update tasks for this shift`
+          : 'One log per shift — Add all tasks & production targets for this shift below'
+      }
+      maxWidth="max-w-5xl"
+    >
+      <form onSubmit={handleSubmit} className="space-y-5">
+        {errorMessage && (
+          <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-status-error flex items-start space-x-2.5 text-xs">
+            <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+            <span>{errorMessage}</span>
+          </div>
+        )}
+
+        {allShiftsRegistered && (
+          <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 flex items-start space-x-2.5 text-xs">
+            <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5 text-accent" />
+            <span>
+              All 3 shifts (First, Second, Third) for <strong>{shiftDate}</strong> already have registered logs. To add more tasks, please click the <strong>Edit</strong> icon on that shift&apos;s log in the table.
+            </span>
+          </div>
+        )}
+
+        {/* Top Grid: Department, Date, Shift */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-xs font-semibold text-app-text mb-1">
+              Department <span className="text-red-500">*</span>
+            </label>
+            <select
+              value={departmentId}
+              onChange={(e) => setDepartmentId(e.target.value)}
+              disabled={isEditing || !!assignedDeptId}
+              className="block w-full px-3 py-2 text-xs rounded-lg border border-app-border bg-white text-app-text focus:outline-none focus:ring-2 focus:ring-primary disabled:bg-gray-100"
+            >
+              {departments.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name} ({d.code})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-app-text mb-1">
+              Shift Date <span className="text-red-500">*</span>
+            </label>
+            <input
+              type="date"
+              required
+              disabled={isEditing}
+              value={shiftDate}
+              onChange={(e) => setShiftDate(e.target.value)}
+              className="block w-full px-3 py-2 text-xs rounded-lg border border-app-border bg-white text-app-text focus:outline-none focus:ring-2 focus:ring-primary disabled:bg-gray-100"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-app-text mb-1">
+              Shift <span className="text-red-500">*</span>
+            </label>
+            <select
+              value={shiftType}
+              onChange={(e) => setShiftType(e.target.value)}
+              disabled={isEditing}
+              className="block w-full px-3 py-2 text-xs rounded-lg border border-app-border bg-white text-app-text focus:outline-none focus:ring-2 focus:ring-primary disabled:bg-gray-100"
+            >
+              <option value="first" disabled={!isEditing && !!existingShiftsForDate.first}>
+                First Shift (06:00 - 14:00)
+                {!isEditing && existingShiftsForDate.first ? ' — Already Logged' : ''}
+              </option>
+              <option value="second" disabled={!isEditing && !!existingShiftsForDate.second}>
+                Second Shift (14:00 - 22:00)
+                {!isEditing && existingShiftsForDate.second ? ' — Already Logged' : ''}
+              </option>
+              <option value="third" disabled={!isEditing && !!existingShiftsForDate.third}>
+                Third Shift (22:00 - 06:00)
+                {!isEditing && existingShiftsForDate.third ? ' — Already Logged' : ''}
+              </option>
+            </select>
+          </div>
+        </div>
+
+        {/* Acknowledge To Dropdown */}
+        <div>
+          <label className="block text-xs font-semibold text-app-text mb-1">
+            Acknowledge To <span className="text-red-500">*</span>
+          </label>
+          <select
+            value={acknowledgeToSupervisorId}
+            required
+            onChange={(e) => setAcknowledgeToSupervisorId(e.target.value)}
+            className="block w-full px-3 py-2 text-xs rounded-lg border border-app-border bg-white text-app-text focus:outline-none focus:ring-2 focus:ring-primary"
+          >
+            <option value="">Select Supervisor of Department...</option>
+            {departmentSupervisors.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.full_name} ({s.username})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Multi-Task Section */}
+        <div className="space-y-4">
+          <div className="flex items-center justify-between border-b border-app-border pb-2">
+            <div className="flex items-center space-x-2">
+              <Layers className="w-4 h-4 text-primary" />
+              <span className="text-xs font-bold text-app-text uppercase tracking-wider">
+                Shift Tasks &amp; Targets ({tasks.length})
+              </span>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              icon={Plus}
+              onClick={handleAddTask}
+            >
+              Add Another Task
+            </Button>
+          </div>
+
+          {tasks.map((task, idx) => (
+            <div
+              key={idx}
+              className="p-4 rounded-xl border border-app-border bg-gray-50/70 space-y-3.5 relative"
+            >
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-primary/10 text-primary border border-primary/20">
+                  Task #{idx + 1}
+                </span>
+                {tasks.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveTask(idx)}
+                    className="inline-flex items-center text-xs text-status-error hover:underline"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 mr-1" />
+                    Remove Task
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+
+                <div>
+                  <label className="block text-xs font-semibold text-app-text mb-1">
+                    KPI <span className="text-red-500">*</span>
+                  </label>
+                  <textarea
+                    rows={2}
+                    required
+                    value={task.target_description}
+                    onChange={(e) =>
+                      handleTaskChange(idx, 'target_description', e.target.value)
+                    }
+                    placeholder="State production quota, batch count, or target..."
+                    className="block w-full px-3 py-2 text-xs rounded-lg border border-app-border bg-white text-app-text focus:outline-none focus:ring-2 focus:ring-primary"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-app-text mb-1">
+                    Task/Information <span className="text-red-500">*</span>
+                  </label>
+                  <textarea
+                    rows={2}
+                    required
+                    value={task.task_description}
+                    onChange={(e) =>
+                      handleTaskChange(idx, 'task_description', e.target.value)
+                    }
+                    placeholder="Detail the operational task assigned..."
+                    className="block w-full px-3 py-2 text-xs rounded-lg border border-app-border bg-white text-app-text focus:outline-none focus:ring-2 focus:ring-primary"
+                  />
+                </div>
+
+
+              </div>
+
+              {/* Per-Task Target Outcome Selector */}
+              <div>
+                <label className="block text-xs font-semibold text-app-text mb-1.5">
+                  Task #{idx + 1} Target Outcome <span className="text-red-500">*</span>
+                </label>
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => handleTaskChange(idx, 'target_outcome', 'achieved')}
+                    className={`flex items-center justify-center p-2.5 rounded-xl border text-xs font-bold transition-all ${task.target_outcome === 'achieved'
+                        ? 'border-primary bg-green-50 text-primary ring-2 ring-primary ring-offset-1'
+                        : 'border-app-border bg-white text-app-muted hover:bg-gray-50'
+                      }`}
+                  >
+                    <CheckCircle2 className="w-4 h-4 mr-1.5 text-action" />
+                    Target Achieved
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleTaskChange(idx, 'target_outcome', 'not_achieved')
+                    }
+                    className={`flex items-center justify-center p-2.5 rounded-xl border text-xs font-bold transition-all ${task.target_outcome === 'not_achieved'
+                        ? 'border-accent bg-orange-50 text-accent ring-2 ring-accent ring-offset-1'
+                        : 'border-app-border bg-white text-app-muted hover:bg-gray-50'
+                      }`}
+                  >
+                    <AlertCircle className="w-4 h-4 mr-1.5 text-accent" />
+                    Target Not Achieved
+                  </button>
+                </div>
+              </div>
+
+              {/* Per-Task Conditional Fields if Not Achieved */}
+              {task.target_outcome === 'not_achieved' && (
+                <div className="p-3.5 rounded-xl bg-orange-50/70 border border-orange-200 space-y-3">
+                  <div className="flex items-center space-x-1.5 text-xs font-bold text-accent">
+                    <AlertCircle className="w-4 h-4" />
+                    <span>Task #{idx + 1} Mandatory Handover Details</span>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-app-text mb-1">
+                      Reason for Not Achieving Target <span className="text-red-500">*</span>
+                    </label>
+                    <textarea
+                      rows={2}
+                      required
+                      value={task.reason_not_achieved}
+                      onChange={(e) =>
+                        handleTaskChange(idx, 'reason_not_achieved', e.target.value)
+                      }
+                      placeholder="Identify root cause for this task..."
+                      className="block w-full px-3 py-2 text-xs rounded-lg border border-orange-300 bg-white text-app-text focus:outline-none focus:ring-2 focus:ring-accent"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-app-text mb-1">
+                        Responsible Person <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={task.responsible_person}
+                        onChange={(e) =>
+                          handleTaskChange(idx, 'responsible_person', e.target.value)
+                        }
+                        placeholder="Lead engineer, vendor, or operator"
+                        className="block w-full px-3 py-2 text-xs rounded-lg border border-orange-300 bg-white text-app-text focus:outline-none focus:ring-2 focus:ring-accent"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-app-text mb-1">
+                        Next Shift Handover Instructions <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={task.next_shift_instructions}
+                        onChange={(e) =>
+                          handleTaskChange(
+                            idx,
+                            'next_shift_instructions',
+                            e.target.value
+                          )
+                        }
+                        placeholder="Exact action required from oncoming shift"
+                        className="block w-full px-3 py-2 text-xs rounded-lg border border-orange-300 bg-white text-app-text focus:outline-none focus:ring-2 focus:ring-accent"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+
+        {/* Overall Shift Briefing Summary */}
+        <div>
+          <label className="block text-xs font-semibold text-app-text mb-1">
+            Overall Shift Briefing / Summary <span className="text-red-500">*</span>
+          </label>
+          <textarea
+            rows={2}
+            required
+            value={briefingSummary}
+            onChange={(e) => setBriefingSummary(e.target.value)}
+            placeholder="Summary of overall shift operational conditions, safety briefing, and equipment status..."
+            className="block w-full px-3 py-2 text-xs rounded-lg border border-app-border bg-white text-app-text focus:outline-none focus:ring-2 focus:ring-primary"
+          />
+        </div>
+
+        {/* Modal Actions */}
+        <div className="flex items-center justify-end space-x-3 pt-4 border-t border-app-border">
+          <Button
+            type="button"
+            variant="secondary"
+            size="md"
+            onClick={onClose}
+            disabled={loading}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            variant="primary"
+            size="md"
+            loading={loading}
+            disabled={allShiftsRegistered || !!selectedShiftAlreadyExists}
+          >
+            {isEditing
+              ? `Save Changes (${tasks.length} Task${tasks.length > 1 ? 's' : ''})`
+              : `Submit Shift Log (${tasks.length} Task${tasks.length > 1 ? 's' : ''})`}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

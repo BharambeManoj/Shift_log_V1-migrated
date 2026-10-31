@@ -1,0 +1,334 @@
+"""Admin Domain Service
+
+Implements operational metrics, supervisor account lifecycle management,
+administrative notes, and compliance audit reporting.
+"""
+from datetime import datetime, timezone
+from typing import Dict, Any, List, Optional
+from fastapi import HTTPException, status
+
+from ..core.security import hash_password
+from ..database.bootstrap_admin import validate_password_strength
+from ..database.connection import get_db_connection, get_db_transaction
+from ..repositories.user_repo import UserRepository
+from ..repositories.shift_log_repo import ShiftLogRepository, CommentRepository
+from ..repositories.audit_repo import AuditRepository
+
+from ..schemas.admin import (
+    AdminDashboardStats,
+    DepartmentMetric,
+    ShiftMetric,
+    SupervisorCreateRequest,
+    AuditLogItem,
+    AuditLogListResponse,
+)
+from ..schemas.auth import UserProfileResponse
+
+
+class AdminService:
+    @staticmethod
+    def get_dashboard_stats(db_path: Optional[str] = None) -> AdminDashboardStats:
+        """Calculates accurate operational aggregations from real database data."""
+        with get_db_connection(db_path) as conn:
+            # 1. Total & outcome counts
+            row = conn.execute("""
+                SELECT 
+                    COUNT(*) as total,
+                    SUM(CASE WHEN target_outcome = 'achieved' THEN 1 ELSE 0 END) as achieved,
+                    SUM(CASE WHEN target_outcome = 'not_achieved' THEN 1 ELSE 0 END) as unachieved,
+                    SUM(CASE WHEN handover_status = 'pending' THEN 1 ELSE 0 END) as pending
+                FROM shift_logs;
+            """).fetchone()
+
+            total_logs = row["total"] or 0
+            achieved = row["achieved"] or 0
+            unachieved = row["unachieved"] or 0
+            pending = row["pending"] or 0
+            achievement_rate = round((achieved / total_logs) * 100, 1) if total_logs > 0 else 0.0
+
+            # 2. Supervisor counts
+            sup_row = conn.execute("""
+                SELECT 
+                    COUNT(*) as total,
+                    SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) as active
+                FROM users
+                WHERE role = 'supervisor';
+            """).fetchone()
+            total_supervisors = sup_row["total"] or 0
+            active_supervisors = sup_row["active"] or 0
+
+            # 3. Department breakdown
+            dept_rows = conn.execute("""
+                SELECT 
+                    d.id as department_id,
+                    d.name as department_name,
+                    d.code as department_code,
+                    COUNT(sl.id) as total_logs,
+                    SUM(CASE WHEN sl.target_outcome = 'achieved' THEN 1 ELSE 0 END) as achieved_count,
+                    SUM(CASE WHEN sl.target_outcome = 'not_achieved' THEN 1 ELSE 0 END) as unachieved_count,
+                    SUM(CASE WHEN sl.handover_status = 'pending' THEN 1 ELSE 0 END) as pending_handovers
+                FROM departments d
+                LEFT JOIN shift_logs sl ON d.id = sl.department_id
+                WHERE d.is_active = 1
+                GROUP BY d.id, d.name, d.code
+                ORDER BY d.name ASC;
+            """).fetchall()
+
+            departments = [
+                DepartmentMetric(
+                    department_id=r["department_id"],
+                    department_name=r["department_name"],
+                    department_code=r["department_code"],
+                    total_logs=r["total_logs"] or 0,
+                    achieved_count=r["achieved_count"] or 0,
+                    unachieved_count=r["unachieved_count"] or 0,
+                    pending_handovers=r["pending_handovers"] or 0,
+                )
+                for r in dept_rows
+            ]
+
+            # 4. Shift breakdown
+            shift_rows = conn.execute("""
+                SELECT 
+                    shift_type,
+                    COUNT(*) as total_logs,
+                    SUM(CASE WHEN target_outcome = 'achieved' THEN 1 ELSE 0 END) as achieved_count,
+                    SUM(CASE WHEN target_outcome = 'not_achieved' THEN 1 ELSE 0 END) as unachieved_count
+                FROM shift_logs
+                GROUP BY shift_type;
+            """).fetchall()
+
+            shifts_map = {r["shift_type"]: r for r in shift_rows}
+            shifts = []
+            for s_type in ["first", "second", "third"]:
+                if s_type in shifts_map:
+                    r = shifts_map[s_type]
+                    shifts.append(ShiftMetric(
+                        shift_type=s_type,
+                        total_logs=r["total_logs"] or 0,
+                        achieved_count=r["achieved_count"] or 0,
+                        unachieved_count=r["unachieved_count"] or 0,
+                    ))
+                else:
+                    shifts.append(ShiftMetric(
+                        shift_type=s_type,
+                        total_logs=0,
+                        achieved_count=0,
+                        unachieved_count=0,
+                    ))
+
+            return AdminDashboardStats(
+                total_logs=total_logs,
+                achieved_count=achieved,
+                unachieved_count=unachieved,
+                pending_handovers_count=pending,
+                achievement_rate_pct=achievement_rate,
+                total_supervisors=total_supervisors,
+                active_supervisors=active_supervisors,
+                departments=departments,
+                shifts=shifts,
+            )
+
+    @staticmethod
+    def create_supervisor(
+        data: SupervisorCreateRequest,
+        admin: Dict[str, Any],
+        ip_address: Optional[str] = None,
+        db_path: Optional[str] = None,
+    ) -> UserProfileResponse:
+        validate_password_strength(data.password)
+        now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        with get_db_connection(db_path) as conn:
+            existing = UserRepository.get_by_username(conn, data.username)
+            if existing:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Username '{data.username}' is already in use.",
+                )
+
+        hashed_pwd = hash_password(data.password)
+
+        with get_db_transaction(db_path) as conn:
+            user_id = UserRepository.create(
+                conn,
+                username=data.username,
+                password_hash=hashed_pwd,
+                full_name=data.full_name,
+                role="supervisor",
+                department_id=data.department_id,
+                timestamp=now_utc,
+            )
+
+            # Audit record
+            AuditRepository.log(
+                conn,
+                entity_type="user",
+                entity_id=user_id,
+                action="CREATE",
+                actor_user_id=admin["id"],
+                actor_username=admin["username"],
+                ip_address=ip_address or "127.0.0.1",
+                previous_state=None,
+                new_state={
+                    "username": data.username,
+                    "full_name": data.full_name,
+                    "role": "supervisor",
+                    "department_id": data.department_id,
+                    "is_active": True,
+                },
+                timestamp=now_utc,
+            )
+
+        with get_db_connection(db_path) as conn:
+            user_row = UserRepository.get_by_id(conn, user_id)
+            return UserProfileResponse(
+                id=user_row["id"],
+                username=user_row["username"],
+                full_name=user_row["full_name"],
+                role=user_row["role"],
+                department_id=user_row["department_id"],
+                department_name=user_row["department_name"],
+                department_code=user_row["department_code"],
+                is_active=bool(user_row["is_active"]),
+            )
+
+    @staticmethod
+    def set_supervisor_status(
+        user_id: int,
+        is_active: bool,
+        admin: Dict[str, Any],
+        ip_address: Optional[str] = None,
+        db_path: Optional[str] = None,
+    ) -> None:
+        """Activates or deactivates a supervisor.
+
+        Deactivating sets users.is_active = 0, which immediately blocks any active JWT token
+        for this user on the very next request while preserving all historical logs and audit trails.
+        """
+        now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        with get_db_transaction(db_path) as conn:
+            target = UserRepository.get_by_id(conn, user_id)
+            if not target:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"User with ID {user_id} was not found.",
+                )
+
+            if target["id"] == admin["id"]:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Administrators cannot modify their own active status.",
+                )
+
+            int_status = 1 if is_active else 0
+            UserRepository.set_active_status(conn, user_id, int_status, now_utc)
+
+            action = "ACTIVATE" if is_active else "DEACTIVATE"
+            AuditRepository.log(
+                conn,
+                entity_type="user",
+                entity_id=user_id,
+                action=action,
+                actor_user_id=admin["id"],
+                actor_username=admin["username"],
+                ip_address=ip_address or "127.0.0.1",
+                previous_state={"is_active": bool(target["is_active"])},
+                new_state={"is_active": is_active},
+                timestamp=now_utc,
+            )
+
+    @staticmethod
+    def add_comment(
+        shift_log_id: int,
+        comment_text: str,
+        admin: Dict[str, Any],
+        ip_address: Optional[str] = None,
+        db_path: Optional[str] = None,
+    ) -> int:
+        now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        with get_db_transaction(db_path) as conn:
+            log_exists = ShiftLogRepository.get_by_id(conn, shift_log_id)
+            if not log_exists:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Shift log with ID {shift_log_id} was not found.",
+                )
+
+            comment_id = CommentRepository.create(
+                conn,
+                shift_log_id=shift_log_id,
+                admin_id=admin["id"],
+                comment_text=comment_text,
+                timestamp=now_utc,
+            )
+
+            # Audit comment
+            AuditRepository.log(
+                conn,
+                entity_type="comment",
+                entity_id=comment_id,
+                action="COMMENT",
+                actor_user_id=admin["id"],
+                actor_username=admin["username"],
+                ip_address=ip_address or "127.0.0.1",
+                previous_state=None,
+                new_state={
+                    "shift_log_id": shift_log_id,
+                    "log_id": log_exists["log_id"],
+                    "comment_text": comment_text,
+                },
+                timestamp=now_utc,
+            )
+
+        return comment_id
+
+    @staticmethod
+    def list_supervisors(db_path: Optional[str] = None) -> List[UserProfileResponse]:
+        with get_db_connection(db_path) as conn:
+            rows = UserRepository.list_all(conn, role="supervisor")
+            return [
+                UserProfileResponse(
+                    id=r["id"],
+                    username=r["username"],
+                    full_name=r["full_name"],
+                    role=r["role"],
+                    department_id=r["department_id"],
+                    department_name=r["department_name"],
+                    department_code=r["department_code"],
+                    is_active=bool(r["is_active"]),
+                )
+                for r in rows
+            ]
+
+    @staticmethod
+    def list_audit_logs(
+        entity_type: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 50,
+        db_path: Optional[str] = None,
+    ) -> AuditLogListResponse:
+        page = max(1, page)
+        page_size = min(max(1, page_size), 100)
+        offset = (page - 1) * page_size
+
+        with get_db_connection(db_path) as conn:
+            count_query = "SELECT COUNT(*) as cnt FROM audit_logs"
+            params = []
+            if entity_type:
+                count_query += " WHERE entity_type = ?"
+                params.append(entity_type)
+            count_query += ";"
+            total = conn.execute(count_query, params).fetchone()["cnt"]
+
+            rows = AuditRepository.list_all(conn, entity_type=entity_type, limit=page_size, offset=offset)
+
+        items = [AuditLogItem(**dict(r)) for r in rows]
+        return AuditLogListResponse(
+            items=items,
+            total=total,
+            page=page,
+            page_size=page_size,
+        )

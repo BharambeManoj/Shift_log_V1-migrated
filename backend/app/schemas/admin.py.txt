@@ -1,0 +1,97 @@
+"""Admin Dashboard & Management Schemas
+
+Defines Pydantic models for analytics metrics, supervisor provisioning,
+administrative comments, and audit log inspection.
+"""
+from typing import List, Optional, Dict, Any
+from pydantic import BaseModel, Field, field_validator, ConfigDict
+
+
+class DepartmentMetric(BaseModel):
+    department_id: int
+    department_name: str
+    department_code: str
+    total_logs: int
+    achieved_count: int
+    unachieved_count: int
+    pending_handovers: int
+
+
+class ShiftMetric(BaseModel):
+    shift_type: str
+    total_logs: int
+    achieved_count: int
+    unachieved_count: int
+
+
+class AdminDashboardStats(BaseModel):
+    total_logs: int
+    achieved_count: int
+    unachieved_count: int
+    pending_handovers_count: int
+    achievement_rate_pct: float
+    total_supervisors: int
+    active_supervisors: int
+    departments: List[DepartmentMetric]
+    shifts: List[ShiftMetric]
+
+
+class SupervisorCreateRequest(BaseModel):
+    username: str = Field(..., min_length=3, max_length=50)
+    full_name: str = Field(..., min_length=2, max_length=150)
+    password: str = Field(..., min_length=10, max_length=128)
+    department_id: Optional[int] = Field(None, gt=0)
+
+    @field_validator("username")
+    @classmethod
+    def clean_username(cls, v: str) -> str:
+        clean = v.strip().lower()
+        if not clean:
+            raise ValueError("Username cannot be empty.")
+        return clean
+
+    @field_validator("full_name")
+    @classmethod
+    def clean_full_name(cls, v: str) -> str:
+        clean = v.strip()
+        if not clean:
+            raise ValueError("Full name cannot be empty.")
+        return clean
+
+
+class SupervisorStatusRequest(BaseModel):
+    is_active: bool
+
+
+class AdminCommentCreate(BaseModel):
+    comment_text: str = Field(..., min_length=2, max_length=2000)
+
+    @field_validator("comment_text")
+    @classmethod
+    def clean_comment_text(cls, v: str) -> str:
+        clean = v.strip()
+        if not clean:
+            raise ValueError("Comment text cannot be empty.")
+        return clean
+
+
+class AuditLogItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    entity_type: str
+    entity_id: int
+    action: str
+    actor_user_id: Optional[int] = None
+    actor_username: str
+    ip_address: Optional[str] = None
+    previous_state: Optional[str] = None
+    new_state: Optional[str] = None
+    timestamp: str
+
+
+class AuditLogListResponse(BaseModel):
+    items: List[AuditLogItem]
+    total: int
+    page: int
+    page_size: int
