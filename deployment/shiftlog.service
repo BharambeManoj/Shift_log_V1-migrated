@@ -1,0 +1,22 @@
+[Unit]
+Description=Bosch Shift Logbook Management System (ShiftLog Pro)
+After=network.target mariadb.service
+Wants=mariadb.service
+
+[Service]
+Type=simple
+User=rbadmin_app1
+Group=rbadmin_app1
+WorkingDirectory=/opt/shiftlog
+EnvironmentFile=/opt/shiftlog/.env
+ExecStart=/opt/shiftlog/.venv/bin/python /opt/shiftlog/run.py
+Restart=always
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=15
+LimitNOFILE=65536
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
