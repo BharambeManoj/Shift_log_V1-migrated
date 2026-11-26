@@ -87,6 +87,7 @@ export function LogDetailModal({
       await api.acknowledgeHandover(log.id, {
         notes: 'Marked as Acknowledged',
       });
+      window.dispatchEvent(new CustomEvent('shiftlog:refresh-notifications'));
       if (onAcknowledged) {
         await onAcknowledged(log.id);
       } else if (onCommentAdded) {
@@ -100,35 +101,15 @@ export function LogDetailModal({
   };
 
   const handleEmailLog = async () => {
+    if (emailing) return;
     setEmailing(true);
     setEmailStatus('');
     setAckError('');
     try {
-      const res = await api.openEmailDraft(log.id);
-
-      // Copy HTML template to clipboard as a companion convenience
-      if (navigator.clipboard && window.ClipboardItem && res.html_body) {
-        try {
-          const htmlBlob = new Blob([res.html_body], { type: 'text/html' });
-          const textBlob = new Blob([res.subject], { type: 'text/plain' });
-          await navigator.clipboard.write([
-            new window.ClipboardItem({
-              'text/html': htmlBlob,
-              'text/plain': textBlob,
-            }),
-          ]);
-        } catch {
-          // Ignore clipboard permission errors
-        }
-      }
-
-      if (res.launched_in_outlook) {
-        setEmailStatus('Shift log email composed directly in Desktop Outlook.');
-      } else {
-        setEmailStatus('Composing shift log email via mail client & formatted summary copied to clipboard.');
-      }
+      await api.downloadShiftLogEml(log.id);
+      setEmailStatus('Bosch Shift Log email generated successfully. Open the downloaded EML file in Outlook to review and send.');
     } catch (err) {
-      setAckError(err.message || 'Failed to generate formatted email.');
+      setAckError(err.message || 'Failed to generate Bosch Shift Log EML file.');
     } finally {
       setEmailing(false);
     }
@@ -372,8 +353,8 @@ export function LogDetailModal({
                     <span>Non-Achievement Action Plan</span>
                   </div>
                   <div>
-                    <span className="font-semibold text-gray-700">Reason for Not Achievement: </span>
-                    <span className="text-app-text">{kpi.reason_not_achieved}</span>
+                    <span className="font-semibold text-gray-700 block mb-0.5">Reason for Not Achievement:</span>
+                    <span className="text-app-text whitespace-pre-line block">{kpi.reason_not_achieved}</span>
                   </div>
                   <div>
                     <span className="font-semibold text-gray-700">Corrective Action: </span>
@@ -470,21 +451,31 @@ export function LogDetailModal({
         </div>
 
         {/* Footer with Close and Email Buttons */}
-        <div className="flex justify-end items-center gap-2 pt-2">
-          <Button
-            type="button"
-            variant="action"
-            size="md"
-            icon={Mail}
-            loading={emailing}
-            onClick={handleEmailLog}
-            className="shadow-sm"
-          >
-            Email Log
-          </Button>
-          <Button type="button" variant="secondary" size="md" onClick={onClose}>
-            Close
-          </Button>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2">
+          <div className="text-xs font-medium text-action">
+            {emailStatus && (
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {emailStatus}
+              </span>
+            )}
+          </div>
+          <div className="flex justify-end items-center gap-2">
+            <Button
+              type="button"
+              variant="action"
+              size="md"
+              icon={Mail}
+              loading={emailing}
+              onClick={handleEmailLog}
+              className="shadow-sm"
+            >
+              Email Log
+            </Button>
+            <Button type="button" variant="secondary" size="md" onClick={onClose}>
+              Close
+            </Button>
+          </div>
         </div>
       </div>
     </Modal>

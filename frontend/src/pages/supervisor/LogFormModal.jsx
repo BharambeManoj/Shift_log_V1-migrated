@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Modal } from '../../components/common/Modal';
 import { Button } from '../../components/common/Button';
 import { api } from '../../services/api';
+import { useAuth } from '../../context/AuthContext';
 import {
   AlertCircle,
   CheckCircle2,
@@ -13,15 +14,53 @@ import {
   Calendar,
 } from 'lucide-react';
 
+const getTodayDateString = () => {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const parseReasons = (rawReason) => {
+  if (!rawReason || typeof rawReason !== 'string') {
+    return { reason_1: '', reason_2: '', reason_3: '' };
+  }
+  const lines = rawReason
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const numbered = lines.filter((line) => /^[123]\.\s*/.test(line));
+  if (numbered.length > 0) {
+    const cleaned = lines.map((line) => line.replace(/^[123]\.\s*/, '').trim());
+    return {
+      reason_1: cleaned[0] || '',
+      reason_2: cleaned[1] || '',
+      reason_3: cleaned[2] || '',
+    };
+  }
+  return { reason_1: rawReason.trim(), reason_2: '', reason_3: '' };
+};
+
+const formatReasons = (k) => {
+  const parts = [k.reason_1, k.reason_2, k.reason_3]
+    .map((r) => (r || '').trim())
+    .filter(Boolean);
+  return parts.map((r, idx) => `${idx + 1}. ${r}`).join('\n');
+};
+
 const createEmptyKpi = () => ({
   kpi_name: '',
   target_value: '',
   actual_value: '',
   measurement_direction: 'higher_is_better',
-  reason_not_achieved: '',
+  reason_1: '',
+  reason_2: '',
+  reason_3: '',
   corrective_action: '',
   responsible_person: '',
-  target_completion_date: 'Next Shift',
+  target_completion_date: getTodayDateString(),
 });
 
 // Live outcome calculation helper
@@ -46,6 +85,7 @@ export function LogFormModal({
   editLog = null,
   assignedDeptId = null,
 }) {
+  const { user, isAdmin } = useAuth();
   const isEditing = !!editLog;
 
   const getTodayDate = () => {
@@ -86,13 +126,46 @@ export function LogFormModal({
         { shift_name: 'Third Shift', shift_code: 'C' },
       ]),
     ]).then(([subs, shiftList]) => {
-      setSubDepartments(subs || []);
+      const allSubs = subs || [];
+      setSubDepartments(allSubs);
       setShifts(shiftList || []);
-      if (!subDepartmentId && subs && subs.length > 0) {
-        setSubDepartmentId(String(subs[0].id));
+      const targetMainId = assignedDeptId || user?.main_department_id;
+      const scopedSubs = !isAdmin && targetMainId
+        ? allSubs.filter((s) => Number(s.main_department_id) === Number(targetMainId))
+        : allSubs;
+      if (!subDepartmentId && scopedSubs.length > 0) {
+        setSubDepartmentId(String(scopedSubs[0].id));
       }
     });
-  }, [isOpen]);
+  }, [isOpen, isAdmin, assignedDeptId, user?.main_department_id]);
+
+  // Filter sub-departments strictly to user's assigned main department
+  const filteredSubDepartments = useMemo(() => {
+    const targetMainId = assignedDeptId || user?.main_department_id;
+    if (!isAdmin && targetMainId) {
+      return subDepartments.filter((s) => Number(s.main_department_id) === Number(targetMainId));
+    }
+    return subDepartments;
+  }, [subDepartments, isAdmin, assignedDeptId, user?.main_department_id]);
+
+  // Resolve read-only Main Department name for display
+  const selectedSubDept = subDepartments.find((s) => String(s.id) === String(subDepartmentId));
+  const displayMainDepartmentName =
+    editLog?.main_department_name ||
+    selectedSubDept?.main_department_name ||
+    user?.main_department_name ||
+    user?.department_name ||
+    'Assigned Main Department';
+
+  // Strip redundant main department prefix (e.g. "AS_INBOUND - General" -> "General")
+  const formatSubDeptName = (sub) => {
+    const rawName = (sub?.name || '').trim();
+    const mainName = (sub?.main_department_name || displayMainDepartmentName || '').trim();
+    if (!mainName) return rawName;
+    const escaped = mainName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const stripped = rawName.replace(new RegExp(`^${escaped}\\s*[-–:|/]\\s*`, 'i'), '').trim();
+    return stripped || rawName;
+  };
 
   // Fetch supervisors when sub-department changes
   useEffect(() => {
@@ -153,16 +226,24 @@ export function LogFormModal({
       const logKpis = editLog.kpis || editLog.tasks || [];
       if (Array.isArray(logKpis) && logKpis.length > 0) {
         setKpis(
-          logKpis.map((k) => ({
-            kpi_name: k.kpi_name || k.task_description || k.target_description || '',
-            target_value: k.target_value != null ? String(k.target_value) : (k.target_description || ''),
-            actual_value: k.actual_value != null ? String(k.actual_value) : '',
-            measurement_direction: k.measurement_direction || 'higher_is_better',
-            reason_not_achieved: k.reason_not_achieved || '',
-            corrective_action: k.corrective_action || k.next_shift_instructions || '',
-            responsible_person: k.responsible_person || '',
-            target_completion_date: k.target_completion_date || 'Next Shift',
-          }))
+          logKpis.map((k) => {
+            const parsedReasons = parseReasons(k.reason_not_achieved);
+            return {
+              kpi_name: k.kpi_name || k.task_description || k.target_description || '',
+              target_value: k.target_value != null ? String(k.target_value) : (k.target_description || ''),
+              actual_value: k.actual_value != null ? String(k.actual_value) : '',
+              measurement_direction: k.measurement_direction || 'higher_is_better',
+              reason_1: parsedReasons.reason_1,
+              reason_2: parsedReasons.reason_2,
+              reason_3: parsedReasons.reason_3,
+              corrective_action: k.corrective_action || k.next_shift_instructions || '',
+              responsible_person: k.responsible_person || '',
+              target_completion_date:
+                k.target_completion_date && /^\d{4}-\d{2}-\d{2}$/.test(k.target_completion_date)
+                  ? k.target_completion_date
+                  : getTodayDateString(),
+            };
+          })
         );
       } else {
         setKpis([createEmptyKpi()]);
@@ -211,59 +292,34 @@ export function LogFormModal({
       return;
     }
 
-    if (!briefingSummary.trim()) {
-      setErrorMessage('Please enter the overall Shift Briefing / Summary.');
-      return;
-    }
+    // Filter out completely blank KPI rows; validate only if user entered partial failure fields
+    const nonEmptyKpis = kpis.filter(
+      (k) => k.kpi_name.trim() !== '' || k.target_value !== '' || k.actual_value !== ''
+    );
 
-    // Validate each KPI
-    for (let i = 0; i < kpis.length; i++) {
-      const k = kpis[i];
-      if (!k.kpi_name.trim()) {
-        setErrorMessage(`KPI #${i + 1}: KPI Name is required.`);
-        return;
-      }
-      if (k.target_value === '' || isNaN(Number(k.target_value))) {
+    for (let i = 0; i < nonEmptyKpis.length; i++) {
+      const k = nonEmptyKpis[i];
+      if (k.target_value !== '' && isNaN(Number(k.target_value))) {
         setErrorMessage(`KPI #${i + 1}: Target must be a valid number.`);
         return;
       }
-      if (k.actual_value === '' || isNaN(Number(k.actual_value))) {
+      if (k.actual_value !== '' && isNaN(Number(k.actual_value))) {
         setErrorMessage(`KPI #${i + 1}: Actual must be a valid number.`);
         return;
       }
-
-      const outcome = calculateOutcome(k.measurement_direction, k.target_value, k.actual_value);
-      if (outcome === 'not_achieved') {
-        if (!k.reason_not_achieved.trim()) {
-          setErrorMessage(`KPI #${i + 1}: Reason for Not Achievement is mandatory when target is Not Achieved.`);
-          return;
-        }
-        if (!k.corrective_action.trim()) {
-          setErrorMessage(`KPI #${i + 1}: Corrective Action is mandatory when target is Not Achieved.`);
-          return;
-        }
-        if (!k.responsible_person.trim()) {
-          setErrorMessage(`KPI #${i + 1}: Responsible Person is mandatory when target is Not Achieved.`);
-          return;
-        }
-        if (!k.target_completion_date.trim()) {
-          setErrorMessage(`KPI #${i + 1}: Target Completion Date is mandatory when target is Not Achieved.`);
-          return;
-        }
-      }
     }
 
-    const formattedKpis = kpis.map((k) => {
+    const formattedKpis = nonEmptyKpis.map((k) => {
       const outcome = calculateOutcome(k.measurement_direction, k.target_value, k.actual_value);
       return {
-        kpi_name: k.kpi_name.trim(),
-        target_value: Number(k.target_value),
-        actual_value: Number(k.actual_value),
-        measurement_direction: k.measurement_direction,
-        reason_not_achieved: outcome === 'not_achieved' ? k.reason_not_achieved.trim() : null,
-        corrective_action: outcome === 'not_achieved' ? k.corrective_action.trim() : null,
-        responsible_person: outcome === 'not_achieved' ? k.responsible_person.trim() : null,
-        target_completion_date: outcome === 'not_achieved' ? k.target_completion_date.trim() : null,
+        kpi_name: k.kpi_name.trim() || 'General KPI',
+        target_value: k.target_value !== '' ? Number(k.target_value) : null,
+        actual_value: k.actual_value !== '' ? Number(k.actual_value) : null,
+        measurement_direction: k.measurement_direction || 'higher_is_better',
+        reason_not_achieved: outcome === 'not_achieved' ? (formatReasons(k) || null) : null,
+        corrective_action: outcome === 'not_achieved' ? (k.corrective_action.trim() || null) : null,
+        responsible_person: outcome === 'not_achieved' ? (k.responsible_person.trim() || null) : null,
+        target_completion_date: outcome === 'not_achieved' ? (k.target_completion_date.trim() || null) : null,
       };
     });
 
@@ -315,6 +371,26 @@ export function LogFormModal({
           </div>
         )}
 
+        {/* Read-Only Assigned Main Department Banner */}
+        <div className="flex items-center justify-between px-3.5 py-2.5 rounded-lg bg-green-50 border border-green-200">
+          <div className="flex items-center space-x-2.5">
+            <div className="p-1.5 rounded-md bg-white border border-green-200 text-primary">
+              <Building2 className="w-4 h-4" />
+            </div>
+            <div>
+              <span className="block text-[10px] font-semibold uppercase tracking-wider text-primary">
+                Assigned Main Department
+              </span>
+              <span className="block text-sm font-bold text-app-text">
+                {displayMainDepartmentName}
+              </span>
+            </div>
+          </div>
+          <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-white text-app-muted border border-green-200">
+            Read-Only
+          </span>
+        </div>
+
         {/* Top Grid: Sub-Department, Date, Shift */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
@@ -327,9 +403,9 @@ export function LogFormModal({
               disabled={isEditing}
               className="block w-full px-3 py-2 text-xs rounded-lg border border-app-border bg-white text-app-text focus:outline-none focus:ring-2 focus:ring-primary disabled:bg-gray-100"
             >
-              {subDepartments.map((s) => (
+              {filteredSubDepartments.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name} {s.main_department_name ? `(${s.main_department_name})` : ''}
+                  {formatSubDeptName(s)}
                 </option>
               ))}
             </select>
@@ -446,11 +522,10 @@ export function LogFormModal({
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div className="sm:col-span-1">
                     <label className="block text-xs font-semibold text-app-text mb-1">
-                      KPI Name <span className="text-red-500">*</span>
+                      KPI Name
                     </label>
                     <input
                       type="text"
-                      required
                       value={kpi.kpi_name}
                       onChange={(e) => handleKpiChange(idx, 'kpi_name', e.target.value)}
                       placeholder="e.g. On-Time Dispatch"
@@ -460,12 +535,11 @@ export function LogFormModal({
 
                   <div>
                     <label className="block text-xs font-semibold text-app-text mb-1">
-                      Target <span className="text-red-500">*</span>
+                      Target
                     </label>
                     <input
                       type="number"
                       step="any"
-                      required
                       value={kpi.target_value}
                       onChange={(e) => handleKpiChange(idx, 'target_value', e.target.value)}
                       placeholder="e.g. 98"
@@ -475,12 +549,11 @@ export function LogFormModal({
 
                   <div>
                     <label className="block text-xs font-semibold text-app-text mb-1">
-                      Actual <span className="text-red-500">*</span>
+                      Actual
                     </label>
                     <input
                       type="number"
                       step="any"
-                      required
                       value={kpi.actual_value}
                       onChange={(e) => handleKpiChange(idx, 'actual_value', e.target.value)}
                       placeholder="e.g. 95"
@@ -490,7 +563,7 @@ export function LogFormModal({
 
                   <div>
                     <label className="block text-xs font-semibold text-app-text mb-1">
-                      Measurement Direction <span className="text-red-500">*</span>
+                      Measurement Direction
                     </label>
                     <select
                       value={kpi.measurement_direction}
@@ -527,38 +600,69 @@ export function LogFormModal({
                   )}
                 </div>
 
-                {/* Conditional Fields: Mandatory ONLY when Not Achieved */}
+                {/* Conditional Fields when Not Achieved */}
                 {outcome === 'not_achieved' && (
                   <div className="p-3.5 rounded-xl bg-orange-50/70 border border-orange-200 space-y-3">
                     <div className="flex items-center space-x-1.5 text-xs font-bold text-accent">
                       <AlertCircle className="w-4 h-4" />
-                      <span>KPI #{idx + 1} Non-Achievement Action Plan (Mandatory)</span>
+                      <span>KPI #{idx + 1} Non-Achievement Action Plan</span>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-app-text mb-1">
-                          Reason for Not Achievement <span className="text-red-500">*</span>
+                      <div className="space-y-2">
+                        <label className="block text-xs font-semibold text-app-text">
+                          Reasons for Not Achievement
                         </label>
-                        <textarea
-                          rows={2}
-                          required
-                          value={kpi.reason_not_achieved}
-                          onChange={(e) =>
-                            handleKpiChange(idx, 'reason_not_achieved', e.target.value)
-                          }
-                          placeholder="State root cause for missing the target..."
-                          className="block w-full px-3 py-2 text-xs rounded-lg border border-orange-300 bg-white text-app-text focus:outline-none focus:ring-2 focus:ring-accent"
-                        />
+                        <div>
+                          <label className="block text-[11px] font-medium text-app-muted mb-0.5">
+                            1st Reason
+                          </label>
+                          <input
+                            type="text"
+                            value={kpi.reason_1}
+                            onChange={(e) =>
+                              handleKpiChange(idx, 'reason_1', e.target.value)
+                            }
+                            placeholder="1. State primary root cause..."
+                            className="block w-full px-3 py-1.5 text-xs rounded-lg border border-orange-300 bg-white text-app-text focus:outline-none focus:ring-2 focus:ring-accent"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-app-muted mb-0.5">
+                            2nd Reason
+                          </label>
+                          <input
+                            type="text"
+                            value={kpi.reason_2}
+                            onChange={(e) =>
+                              handleKpiChange(idx, 'reason_2', e.target.value)
+                            }
+                            placeholder="2. State secondary reason (optional)..."
+                            className="block w-full px-3 py-1.5 text-xs rounded-lg border border-orange-300 bg-white text-app-text focus:outline-none focus:ring-2 focus:ring-accent"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-app-muted mb-0.5">
+                            3rd Reason
+                          </label>
+                          <input
+                            type="text"
+                            value={kpi.reason_3}
+                            onChange={(e) =>
+                              handleKpiChange(idx, 'reason_3', e.target.value)
+                            }
+                            placeholder="3. State third reason (optional)..."
+                            className="block w-full px-3 py-1.5 text-xs rounded-lg border border-orange-300 bg-white text-app-text focus:outline-none focus:ring-2 focus:ring-accent"
+                          />
+                        </div>
                       </div>
 
                       <div>
                         <label className="block text-xs font-semibold text-app-text mb-1">
-                          Corrective Action <span className="text-red-500">*</span>
+                          Corrective Action
                         </label>
                         <textarea
                           rows={2}
-                          required
                           value={kpi.corrective_action}
                           onChange={(e) =>
                             handleKpiChange(idx, 'corrective_action', e.target.value)
@@ -572,11 +676,10 @@ export function LogFormModal({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-xs font-semibold text-app-text mb-1">
-                          Responsible Person <span className="text-red-500">*</span>
+                          Responsible Person
                         </label>
                         <input
                           type="text"
-                          required
                           value={kpi.responsible_person}
                           onChange={(e) =>
                             handleKpiChange(idx, 'responsible_person', e.target.value)
@@ -588,16 +691,14 @@ export function LogFormModal({
 
                       <div>
                         <label className="block text-xs font-semibold text-app-text mb-1">
-                          Target Completion Date <span className="text-red-500">*</span>
+                          Target Completion Date
                         </label>
                         <input
-                          type="text"
-                          required
+                          type="date"
                           value={kpi.target_completion_date}
                           onChange={(e) =>
                             handleKpiChange(idx, 'target_completion_date', e.target.value)
                           }
-                          placeholder="e.g. Next Shift, 2026-11-25, or Within 24h"
                           className="block w-full px-3 py-2 text-xs rounded-lg border border-orange-300 bg-white text-app-text focus:outline-none focus:ring-2 focus:ring-accent"
                         />
                       </div>
@@ -612,11 +713,10 @@ export function LogFormModal({
         {/* Overall Shift Briefing Summary */}
         <div>
           <label className="block text-xs font-semibold text-app-text mb-1">
-            Overall Shift Briefing / Summary <span className="text-red-500">*</span>
+            Overall Shift Briefing / Summary
           </label>
           <textarea
             rows={2}
-            required
             value={briefingSummary}
             onChange={(e) => setBriefingSummary(e.target.value)}
             placeholder="Summary of overall shift operational conditions, safety briefing, and equipment status..."

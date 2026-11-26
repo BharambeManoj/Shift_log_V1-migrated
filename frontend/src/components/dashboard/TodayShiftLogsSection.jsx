@@ -29,6 +29,7 @@ export function TodayShiftLogsSection({
   onLogUpdated = null,
   showHeader = true,
   compactDesktop = false,
+  refreshTrigger = 0,
 }) {
   const { user } = useAuth();
   const [data, setData] = useState(null);
@@ -73,7 +74,7 @@ export function TodayShiftLogsSection({
 
   useEffect(() => {
     fetchTodayShifts();
-  }, [fetchTodayShifts]);
+  }, [fetchTodayShifts, refreshTrigger]);
 
   const handleOpenDetail = async (logId) => {
     setSelectedLogId(logId);
@@ -105,17 +106,14 @@ export function TodayShiftLogsSection({
   };
 
   const handleEmailLog = async (logId) => {
+    if (emailingLogId === logId) return;
     setEmailingLogId(logId);
     setEmailStatus('');
     try {
-      const res = await api.openEmailDraft(logId);
-      if (res.launched_in_outlook) {
-        setEmailStatus('Shift log email composed directly in Desktop Outlook.');
-      } else {
-        setEmailStatus('Composing shift log email via mail client.');
-      }
+      await api.downloadShiftLogEml(logId);
+      setEmailStatus('Bosch Shift Log email generated successfully. Open the downloaded EML file in Outlook to review and send.');
     } catch (err) {
-      alert(err.message || 'Failed to prepare email draft.');
+      alert(err.message || 'Failed to generate Bosch Shift Log EML file.');
     } finally {
       setEmailingLogId(null);
     }
@@ -305,11 +303,6 @@ export function TodayShiftLogsSection({
                         </div>
                       </div>
                     </div>
-
-                    <div className="flex flex-col items-end gap-1 flex-shrink-0">
-                      {getOutcomeBadge(summary.overall_outcome)}
-                      {getAckBadge(summary.acknowledgement_status, summary.next_supervisor_name)}
-                    </div>
                   </div>
 
                   {/* Summary KPI Strip */}
@@ -323,7 +316,7 @@ export function TodayShiftLogsSection({
                       <span className="text-[11px] font-bold text-emerald-700">{summary.achieved_kpis}</span>
                     </div>
                     <div className="bg-rose-50/60 py-0.5 px-1.5 rounded border border-rose-200/80">
-                      <span className="block text-[9px] text-rose-800 font-medium uppercase tracking-wider">Missed</span>
+                      <span className="block text-[9px] text-rose-800 font-medium uppercase tracking-wider">Not Achieved</span>
                       <span className="text-[11px] font-bold text-rose-700">{summary.unachieved_kpis}</span>
                     </div>
                   </div>
@@ -376,7 +369,7 @@ export function TodayShiftLogsSection({
                                 disabled={emailingLogId === rec.id}
                                 onClick={() => handleEmailLog(rec.id)}
                                 className="inline-flex items-center justify-center p-1.5 rounded-md text-cyan-700 bg-cyan-50/80 hover:bg-cyan-100 border border-cyan-200 transition-colors disabled:opacity-50"
-                                title="Compose Outlook Email"
+                                title="Download Bosch EML for Outlook"
                               >
                                 <Mail className={`w-3.5 h-3.5 ${emailingLogId === rec.id ? 'animate-pulse' : ''}`} />
                               </button>

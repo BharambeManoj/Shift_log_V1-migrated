@@ -1,0 +1,234 @@
+==================================================
+SHIFT LOG MANAGEMENT APPLICATION
+VM FILE TRANSFER MANIFEST
+==================================================
+
+PROJECT STATUS:
+Existing application deployed and operational on Linux VM (chkvm00048.apac.bosch.com / 10.168.159.236).
+Application Root Directory on VM: /opt/shiftlog
+Linux Service User: rbadmin_app1
+Runtime Mode: Unified Single-Process FastAPI + Static SPA (python run.py / shiftlog.service on port 8443)
+
+DEPLOYMENT STRATEGY:
+Transfer ONLY modified and newly created files to /opt/shiftlog on the Linux VM.
+Do NOT transfer the complete project. Do NOT overwrite .env, database files, or systemd/service configs.
+
+LAST UPDATED:
+2026-11-26 17:40:00 IST
+
+--------------------------------------------------
+SECTION 1: MODIFIED FILES
+--------------------------------------------------
+
+1. shift_service.py
+   - Local source path:  C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\backend\app\services\shift_service.py
+   - VM destination path: /opt/shiftlog/backend/app/services/shift_service.py
+   - Modification description:
+     Added `generate_shift_log_eml()`, `_sanitize_email_header()`, and `get_my_pending_notifications()` for supervisor handover notifications.
+   - Reason for transfer: Implements rebuilt Bosch dark EML generation for Outlook.
+   - Dependencies: `routes_shift_logs.py`, `backend/app/services/email_template.py`.
+   - Deployment/restart requirement: Requires backend service restart (`sudo systemctl restart shiftlog`).
+
+1b. routes_shift_logs.py
+   - Local source path:  C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\backend\app\api\routes_shift_logs.py
+   - VM destination path: /opt/shiftlog/backend/app/api/routes_shift_logs.py
+   - Modification description:
+     Added `POST /api/shift-logs/{id}/email-eml` endpoint returning `message/rfc822` downloadable `.eml` file and `GET /api/shift-logs/my-pending-notifications` endpoint for supervisor handover alerts.
+   - Reason for transfer: Backend API endpoint for browser EML download.
+   - Dependencies: `backend/app/services/shift_service.py`.
+   - Deployment/restart requirement: Requires backend service restart (`sudo systemctl restart shiftlog`).
+
+1c. shift_log.py (Schemas)
+   - Local source path:  C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\backend\app\schemas\shift_log.py
+   - VM destination path: /opt/shiftlog/backend/app/schemas/shift_log.py
+   - Modification description:
+     Made `kpi_name`, `target_value`, `actual_value`, `measurement_direction`, and `not_achieved` action plan fields (`reason_not_achieved`, `corrective_action`, `responsible_person`, `target_completion_date`) optional on `KpiInput`, and made `briefing_summary` and `kpis`/`tasks` optional on `ShiftLogCreate` and `ShiftLogUpdate`.
+   - Reason for transfer: Allows submitting shift logs with optional KPI and briefing fields.
+   - Dependencies: `backend/app/services/shift_service.py`, `backend/app/api/routes_shift_logs.py`.
+   - Deployment/restart requirement: Requires backend service restart (`sudo systemctl restart shiftlog`).
+
+1d. shift_log_repo.py
+   - Local source path:  C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\backend\app\repositories\shift_log_repo.py
+   - VM destination path: /opt/shiftlog/backend/app/repositories/shift_log_repo.py
+   - Modification description:
+     Added `get_pending_notifications_for_supervisor()` query to fetch unacknowledged shift logs assigned to the logged-in supervisor.
+   - Reason for transfer: Powers in-app and PWA handover notifications.
+   - Dependencies: `backend/app/services/shift_service.py`.
+   - Deployment/restart requirement: Requires backend service restart (`sudo systemctl restart shiftlog`).
+
+2. main.py
+   - Local source path:  C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\backend\app\main.py
+   - VM destination path: /opt/shiftlog/backend/app/main.py
+   - Modification description:
+     Updated favicon routes (`/boschtab_logo.png`, `/favicon.svg`, `/favicon.ico`) and added PWA routes (`/manifest.webmanifest` with `application/manifest+json` and `/sw.js` with `Service-Worker-Allowed: /`).
+   - Reason for transfer: Implements browser tab logo and Desktop PWA support.
+   - Dependencies: `frontend/dist/boschtab_logo.png`, `frontend/dist/manifest.webmanifest`, `frontend/dist/sw.js`.
+   - Deployment/restart requirement: Requires backend service restart (`sudo systemctl restart shiftlog`).
+
+3. connection.py
+   - Local source path:  C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\backend\app\database\connection.py
+   - VM destination path: /opt/shiftlog/backend/app/database/connection.py
+   - Modification description:
+     Added `get_effective_db_port()` helper so the database pool gracefully probes configured `DB_PORT` (3306 on VM) with fallback compatibility if needed.
+   - Reason for transfer: Ensures seamless MariaDB connectivity across both local Windows dev and Linux VM production without editing `.env`.
+   - Dependencies: None.
+   - Deployment/restart requirement: Requires backend service restart (`sudo systemctl restart shiftlog`).
+
+4. run.py
+   - Local source path:  C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\run.py
+   - VM destination path: /opt/shiftlog/run.py
+   - Modification description:
+     Updated startup pre-flight banner to display the effective MariaDB port detected by `get_effective_db_port()`.
+   - Reason for transfer: Keeps startup diagnostics accurate.
+   - Dependencies: `backend/app/database/connection.py`.
+   - Deployment/restart requirement: Requires backend service restart (`sudo systemctl restart shiftlog`).
+
+5. Pre-Built Production Frontend Bundle (frontend/dist/)
+   - Local source path:  C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\frontend\dist\
+     (Contains: index.html, favicon.svg, bosch-logo.svg, bosch-supergraphic.png, assets/index-*.js, assets/index-*.css)
+   - VM destination path: /opt/shiftlog/frontend/dist/
+   - Modification description:
+     Compiled production Vite bundle containing all four frontend updates:
+     * Req 1 (LogFormModal.jsx): Displays read-only Assigned Main Department banner at top of Register New Shift Log; filters Sub-Department dropdown strictly to user's assigned main department; strips main department prefix from dropdown options; uses HTML5 calendar date picker (`type="date"`) for Target Completion Date; makes KPI Name, Target, Actual, Measurement Direction, and Overall Shift Briefing / Summary optional; replaces single Reason textarea with 3 numbered reason inputs (`1st Reason`, `2nd Reason`, `3rd Reason`) saved as `1. ... / 2. ... / 3. ...` in `reason_not_achieved` and rendered multi-line in `LogDetailModal.jsx`.
+     * PWA Support (manifest.webmanifest, sw.js, index.html, main.jsx, Navbar.jsx, boschpwa-banner.png, pwa-192x192.png, pwa-512x512.png): Enables Desktop PWA installation using `boschpwa-banner.png` as the app icon (`pwa-192x192.png?v=3`, `pwa-512x512.png?v=3`), standalone window mode, safe service worker (never caches `/api/*`), and an "Install App" button in Navbar when supported.
+     * Req 3 (api.js, TodayShiftLogsSection.jsx, AllLogsPage.jsx, SupervisorDashboard.jsx, LogDetailModal.jsx): Calls `POST /api/shift-logs/{id}/email-eml` via `fetch()`, downloads `.eml` Blob cleanly with object URL cleanup, prevents duplicate clicks, and displays confirmation message to open in Outlook.
+     * Refresh Fix (TodayShiftLogsSection.jsx, SupervisorDashboard.jsx): Added `refreshTrigger` prop and `handleRefreshAll` so registering a new shift log or clicking the Refresh button immediately updates the 3 Today's Shift cards without reloading the page.
+     * Notifications (AppLayout.jsx, Sidebar.jsx, HandoverNotificationPopup.jsx): Polls `GET /api/shift-logs/my-pending-notifications` every 15s for supervisors; displays Sidebar pending handover badge, in-app/PWA floating popup with "Review & Acknowledge" (re-reminds every 5 minutes until acknowledged), and optional PWA desktop notification every 5 minutes when minimized.
+     * Req 4 (Navbar.jsx, Sidebar.jsx, AppLayout.jsx): Fixes Navbar and Sidebar in stationary position while main content scrolls; adds desktop minimize/expand toggle (`PanelLeftClose`/`PanelLeftOpen`) with localStorage persistence; hides labels and centers icons when minimized; automatically expands main content width; preserves mobile drawer and role-based navigation.
+   - Reason for transfer: Delivers all frontend UI updates to the Linux VM without requiring Node.js/npm on the VM.
+   - Dependencies: Served directly by `backend/app/main.py`.
+   - Deployment/restart requirement: Clear/replace old `/opt/shiftlog/frontend/dist/` contents with the new `dist/` folder so stale hashed JS/CSS filenames are removed.
+
+6. Modified Frontend Source Files (Optional Source Sync — Not Required for Runtime on VM)
+   - Local source paths:
+     * C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\frontend\index.html
+     * C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\frontend\src\pages\supervisor\LogFormModal.jsx
+     * C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\frontend\src\services\api.js
+     * C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\frontend\src\components\layout\Navbar.jsx
+     * C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\frontend\src\components\layout\Sidebar.jsx
+     * C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\frontend\src\components\layout\AppLayout.jsx
+   - VM destination path: /opt/shiftlog/frontend/... (matching relative paths)
+   - Reason for transfer: Only needed if you wish to keep source code in sync on the VM. The live application runs strictly from `/opt/shiftlog/frontend/dist/`.
+
+--------------------------------------------------
+SECTION 2: NEW FILES
+--------------------------------------------------
+
+1. email_template.py
+   - Local source path:  C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\backend\app\services\email_template.py
+   - VM destination path: /opt/shiftlog/backend/app/services/email_template.py
+   - Purpose: Rebuilt-from-scratch dark charcoal Bosch-branded Outlook-compatible HTML email template (`#121214` / `#1C1C1E` / `#18181B` / `#26262A` / `#38383D`, 6-colour Bosch Supergraphic top border, 4 info columns, acknowledgement section, overall outcome, individual KPI cards with multi-line `<br/>` failure reasons & details, briefing notes, and corporate footer).
+   - Dependencies: Used by `backend/app/services/shift_service.py`.
+   - Configuration required: None (requires backend restart).
+
+2. boschtab_logo.png
+   - Local source path:  C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\frontend\public\boschtab_logo.png
+   - VM destination path: /opt/shiftlog/frontend/public/boschtab_logo.png (and automatically included in /opt/shiftlog/frontend/dist/boschtab_logo.png)
+   - Purpose: User-provided Bosch tab icon PNG for browser tab favicon.
+   - Dependencies: Referenced by `frontend/index.html` (`href="/boschtab_logo.png?v=3"`) and served by `backend/app/main.py`.
+   - Configuration required: None.
+
+3. favicon.svg
+   - Local source path:  C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\frontend\public\favicon.svg
+   - VM destination path: /opt/shiftlog/frontend/public/favicon.svg (and automatically included in /opt/shiftlog/frontend/dist/favicon.svg)
+   - Purpose: High-contrast 1:1 square Bosch emblem SVG favicon for browser tab display.
+   - Dependencies: Referenced by `frontend/index.html` (`href="/favicon.svg?v=2"`) and served by `backend/app/main.py`.
+   - Configuration required: None.
+
+--------------------------------------------------
+SECTION 3: FILES NOT REQUIRED FOR TRANSFER
+--------------------------------------------------
+
+The following directories and files MUST NOT be transferred or overwritten on the VM:
+- .env / backend/.env          -> Production credentials and VM-specific settings already exist on VM.
+- node_modules/                -> Development dependencies; VM serves pre-built `frontend/dist/`.
+- .venv/ / venv/               -> Windows Python virtual environment; VM already has Linux `.venv/`.
+- wheels/                      -> Already transferred during initial setup; no new Python packages added.
+- __pycache__/ / .pytest_cache -> Python bytecode and test caches; generated automatically.
+- .git/                        -> Version control history; not needed in production runtime.
+- database/                    -> No database schema or migration changes in this update.
+- deployment/shiftlog.service  -> Existing systemd unit file on VM remains unchanged.
+- backend/tests/               -> Automated test suite for local verification only.
+- *.bat / package_deployment.py-> Local Windows helper scripts.
+
+--------------------------------------------------
+SECTION 4: DEPLOYMENT INSTRUCTIONS
+--------------------------------------------------
+
+1. BACKUP EXISTING VM FILES FIRST (via PuTTY on chkvm00048.apac.bosch.com):
+   mkdir -p /opt/shiftlog/backups/update_20261126
+   cp /opt/shiftlog/backend/app/services/shift_service.py /opt/shiftlog/backups/update_20261126/
+   cp /opt/shiftlog/backend/app/main.py /opt/shiftlog/backups/update_20261126/
+   cp /opt/shiftlog/backend/app/database/connection.py /opt/shiftlog/backups/update_20261126/
+   cp /opt/shiftlog/run.py /opt/shiftlog/backups/update_20261126/
+   cp -r /opt/shiftlog/frontend/dist /opt/shiftlog/backups/update_20261126/dist_bak
+
+2. TRANSFER ORDER & EXACT DESTINATION DIRECTORIES (via WinSCP as rbadmin_app1):
+   a) Upload `backend/app/services/shift_service.py`   -> `/opt/shiftlog/backend/app/services/shift_service.py`
+   b) Upload `backend/app/main.py`                      -> `/opt/shiftlog/backend/app/main.py`
+   c) Upload `backend/app/database/connection.py`       -> `/opt/shiftlog/backend/app/database/connection.py`
+   d) Upload `run.py`                                   -> `/opt/shiftlog/run.py`
+   e) Delete old `/opt/shiftlog/frontend/dist/*` on VM, then upload local `frontend/dist/` contents -> `/opt/shiftlog/frontend/dist/`
+      (Removing old `dist` files first ensures stale hashed JS/CSS files do not remain.)
+
+3. FIX PERMISSIONS ON VM (via PuTTY):
+   chmod +x /opt/shiftlog/run.py
+   chmod -R 755 /opt/shiftlog/frontend/dist
+
+4. FRONTEND REBUILD ON VM:
+   NOT REQUIRED. `frontend/dist/` is pre-compiled locally and ready to serve.
+
+5. NGINX CONFIGURATION CHANGES:
+   NOT REQUIRED. FastAPI/Uvicorn serves both `/api/*` and `frontend/dist/` directly on port 8443.
+
+6. DATABASE MIGRATIONS:
+   NOT REQUIRED. Zero database schema changes.
+
+7. BACKEND RESTART (REQUIRED):
+   sudo systemctl restart shiftlog
+   sudo systemctl status shiftlog
+
+8. POST-DEPLOYMENT VERIFICATION STEPS:
+   a) Health & Favicon Check on VM:
+      curl -s http://127.0.0.1:8443/api/health
+      curl -I http://127.0.0.1:8443/favicon.svg
+   b) Browser Verification (open http://10.168.159.236:8443/login and press Ctrl+Shift+R):
+      - Verify new square Bosch emblem appears in browser tab.
+      - Log in as Supervisor -> click "New Shift Log":
+        * Confirm "Assigned Main Department" is displayed read-only at the top.
+        * Confirm Sub-Department dropdown shows ONLY sub-departments for that main department, without the main department name in parentheses.
+      - Scroll page and verify Sidebar stays fixed; click Minimize button in sidebar and verify icons-only view + expanded main content area.
+      - Click Email icon on a shift log -> open downloaded `.eml` in Outlook and verify dark Bosch HTML template renders cleanly with Main Dept in subject and Sub-Dept in body.
+
+9. ROLLBACK INSTRUCTIONS (If Needed):
+   cp /opt/shiftlog/backups/update_20261126/shift_service.py /opt/shiftlog/backend/app/services/shift_service.py
+   cp /opt/shiftlog/backups/update_20261126/main.py /opt/shiftlog/backend/app/main.py
+   cp /opt/shiftlog/backups/update_20261126/connection.py /opt/shiftlog/backend/app/database/connection.py
+   cp /opt/shiftlog/backups/update_20261126/run.py /opt/shiftlog/run.py
+   rm -rf /opt/shiftlog/frontend/dist && cp -r /opt/shiftlog/backups/update_20261126/dist_bak /opt/shiftlog/frontend/dist
+   sudo systemctl restart shiftlog
+
+--------------------------------------------------
+SECTION 5: DATABASE AND CONFIGURATION IMPACT
+--------------------------------------------------
+
+- Database schema changes: NONE.
+- Database migrations required: NO.
+- New environment variables: NONE.
+- Existing environment variables unchanged: ALL (`.env` remains untouched on VM).
+- Configuration changes: NONE.
+
+--------------------------------------------------
+SECTION 6: DEPLOYMENT SAFETY CHECKLIST
+--------------------------------------------------
+
+[ ] Only required modified/new files are transferred (no node_modules, .venv, .git, or caches).
+[ ] Existing VM files are backed up to /opt/shiftlog/backups/update_20261126/.
+[ ] Existing MariaDB database is preserved untouched.
+[ ] Existing /opt/shiftlog/.env configuration is preserved untouched.
+[ ] File permissions (755 on frontend/dist, +x on run.py) are verified.
+[ ] Application service (`shiftlog.service`) is restarted cleanly.
+[ ] Post-deployment verification steps pass (favicon, register modal, fixed collapsible sidebar, Outlook HTML email).
+[ ] Rollback backup verified in /opt/shiftlog/backups/update_20261126/.
+
+==================================================

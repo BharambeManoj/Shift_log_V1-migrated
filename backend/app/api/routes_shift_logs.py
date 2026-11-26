@@ -1,10 +1,9 @@
 """Shift Log Endpoints Router
 
-Provides supervisor and admin APIs for shift logs, handovers, acknowledgements,
-and rich HTML Outlook email draft generation.
+Provides supervisor and admin APIs for shift logs, handovers, and acknowledgements.
 """
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, Request, Depends, Query, Body, status
+from fastapi import APIRouter, Request, Response, Depends, Query, Body, status
 from ..schemas.shift_log import (
     ShiftLogCreate,
     ShiftLogUpdate,
@@ -59,6 +58,14 @@ async def create_shift_log(
         supervisor=current_user,
         ip_address=client_ip,
     )
+
+
+@router.get("/my-pending-notifications")
+async def get_my_pending_notifications(
+    current_user: dict = Depends(get_current_user),
+):
+    """Retrieves unacknowledged shift logs assigned to the current supervisor."""
+    return ShiftService.get_my_pending_notifications(supervisor_id=current_user["id"])
 
 
 @router.get("/pending-handover", response_model=List[HandoverPendingItem])
@@ -137,16 +144,32 @@ async def acknowledge_handover(
     return {"success": True, "message": "Handover acknowledged successfully."}
 
 
-@router.post("/{id}/email-draft", status_code=status.HTTP_200_OK)
-async def generate_email_draft(
+@router.post("/{id}/email-eml", status_code=status.HTTP_200_OK)
+async def download_shift_log_eml(
     id: int,
     payload: Optional[Dict[str, Any]] = Body(default=None),
     current_user: dict = Depends(get_current_user),
 ):
-    """Opens a formatted HTML email directly in Desktop Outlook using bosch-logo.svg."""
+    """Generates and returns a downloadable .eml file containing the Bosch dark HTML email."""
     logo_png_b64 = payload.get("logo_png_base64") if payload else None
-    return ShiftService.open_outlook_draft_or_return_html(
+    to_raw = payload.get("to") if payload else None
+    cc_raw = payload.get("cc") if payload else None
+
+    to_list = to_raw if isinstance(to_raw, list) else ([to_raw] if isinstance(to_raw, str) and to_raw.strip() else None)
+    cc_list = cc_raw if isinstance(cc_raw, list) else ([cc_raw] if isinstance(cc_raw, str) and cc_raw.strip() else None)
+
+    eml_bytes, filename = ShiftService.generate_shift_log_eml(
         log_id=id,
         current_user=current_user,
         logo_png_base64=logo_png_b64,
+        to_recipients=to_list,
+        cc_recipients=cc_list,
+    )
+    return Response(
+        content=eml_bytes,
+        media_type="message/rfc822",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
     )

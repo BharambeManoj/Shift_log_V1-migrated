@@ -28,9 +28,9 @@ class DepartmentResponse(BaseModel):
 
 
 class KpiInput(BaseModel):
-    kpi_name: str = Field(..., min_length=2, max_length=255)
-    target_value: float
-    actual_value: float
+    kpi_name: Optional[str] = Field("", max_length=255)
+    target_value: Optional[float] = None
+    actual_value: Optional[float] = None
     measurement_direction: str = Field("higher_is_better", pattern=r"^(higher_is_better|lower_is_better)$")
     target_outcome: Optional[str] = None
     reason_not_achieved: Optional[str] = Field(None, max_length=2000)
@@ -41,27 +41,21 @@ class KpiInput(BaseModel):
 
     @model_validator(mode="after")
     def calculate_and_validate(self) -> "KpiInput":
-        self.target_outcome = calculate_kpi_outcome(
-            self.target_value, self.actual_value, self.measurement_direction
-        )
+        self.kpi_name = (self.kpi_name or "").strip() or "General KPI"
+        if self.target_value is not None and self.actual_value is not None:
+            self.target_outcome = calculate_kpi_outcome(
+                self.target_value, self.actual_value, self.measurement_direction
+            )
+        else:
+            self.target_outcome = "achieved"
         if self.target_outcome == "not_achieved":
-            missing = []
-            if not self.reason_not_achieved or not self.reason_not_achieved.strip():
-                missing.append("Reason for Not Achievement")
+            self.reason_not_achieved = (self.reason_not_achieved or "").strip() or None
             if not self.corrective_action or not self.corrective_action.strip():
-                if self.next_shift_instructions and self.next_shift_instructions.strip():
-                    self.corrective_action = self.next_shift_instructions.strip()
-                else:
-                    missing.append("Corrective Action")
-            if not self.responsible_person or not self.responsible_person.strip():
-                missing.append("Responsible Person")
-            if not self.target_completion_date or not self.target_completion_date.strip():
-                self.target_completion_date = "Next Shift"
-
-            if missing:
-                raise ValueError(
-                    f"When KPI '{self.kpi_name}' is Not Achieved, the following fields are mandatory: {', '.join(missing)}"
-                )
+                self.corrective_action = (self.next_shift_instructions or "").strip() or None
+            else:
+                self.corrective_action = self.corrective_action.strip()
+            self.responsible_person = (self.responsible_person or "").strip() or None
+            self.target_completion_date = (self.target_completion_date or "").strip() or None
             if not self.next_shift_instructions:
                 self.next_shift_instructions = self.corrective_action
         else:
@@ -142,7 +136,7 @@ class ShiftLogCreate(BaseModel):
     shift_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$", description="YYYY-MM-DD")
     shift_type: Optional[str] = Field(None, pattern=r"^(first|second|third)$")
     shift_id: Optional[int] = Field(None, gt=0)
-    briefing_summary: str = Field(..., min_length=3, max_length=2000)
+    briefing_summary: Optional[str] = Field("", max_length=2000)
 
     # Multi-KPI list (primary)
     kpis: Optional[List[KpiInput]] = None
@@ -241,6 +235,14 @@ class ShiftLogCreate(BaseModel):
                 for t in self.tasks
             ]
         else:
+            if not self.task_description and not self.target_description and not self.target_outcome:
+                self.target_outcome = "achieved"
+                self.task_description = "General Shift Log"
+                self.target_description = "Recorded"
+                self.tasks = []
+                self.kpis = []
+                return self
+
             if not self.task_description or len(self.task_description.strip()) < 3:
                 raise ValueError("At least one KPI with valid name, target, and actual value is required.")
             if not self.target_description or len(self.target_description.strip()) < 3:
@@ -275,7 +277,7 @@ class ShiftLogCreate(BaseModel):
 
 
 class ShiftLogUpdate(BaseModel):
-    briefing_summary: str = Field(..., min_length=3, max_length=2000)
+    briefing_summary: Optional[str] = Field("", max_length=2000)
     kpis: Optional[List[KpiInput]] = None
     tasks: Optional[List[ShiftTaskInput]] = None
 

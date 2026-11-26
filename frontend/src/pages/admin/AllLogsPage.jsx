@@ -106,17 +106,14 @@ export function AllLogsPage() {
   };
 
   const handleEmailLog = async (logId) => {
+    if (emailingLogId === logId) return;
     setEmailingLogId(logId);
     setEmailStatus('');
     try {
-      const res = await api.openEmailDraft(logId);
-      if (res.launched_in_outlook) {
-        setEmailStatus('Shift log email composed directly in Desktop Outlook.');
-      } else {
-        setEmailStatus('Composing shift log email via mail client.');
-      }
+      await api.downloadShiftLogEml(logId);
+      setEmailStatus('Bosch Shift Log email generated successfully. Open the downloaded EML file in Outlook to review and send.');
     } catch (err) {
-      console.error('Failed to open email:', err);
+      alert(err.message || 'Failed to generate Bosch Shift Log EML file.');
     } finally {
       setEmailingLogId(null);
     }
@@ -341,7 +338,7 @@ export function AllLogsPage() {
                           disabled={emailingLogId === log.id}
                           onClick={() => handleEmailLog(log.id)}
                           className="p-1.5 rounded-lg text-primary hover:bg-cyan-50 transition-colors disabled:opacity-50"
-                          title="Compose Outlook Email"
+                          title="Download Bosch EML for Outlook"
                         >
                           <Mail className="w-4 h-4 text-cyan-600" />
                         </button>

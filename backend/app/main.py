@@ -138,8 +138,52 @@ if FRONTEND_DIST_DIR.exists():
             return FileResponse(str(img_path), media_type="image/png")
         return JSONResponse(status_code=404, content={"detail": "Image not found"})
 
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    async def serve_pwa_manifest():
+        manifest_path = FRONTEND_DIST_DIR / "manifest.webmanifest"
+        if manifest_path.is_file():
+            return FileResponse(
+                str(manifest_path),
+                media_type="application/manifest+json",
+                headers={"Cache-Control": "no-cache"},
+            )
+        return JSONResponse(status_code=404, content={"detail": "Manifest not found"})
+
+    @app.get("/pwa-192x192.png", include_in_schema=False)
+    async def serve_pwa_icon_192():
+        icon_path = FRONTEND_DIST_DIR / "pwa-192x192.png"
+        if icon_path.is_file():
+            return FileResponse(str(icon_path), media_type="image/png", headers={"Cache-Control": "no-cache"})
+        return JSONResponse(status_code=404, content={"detail": "PWA icon not found"})
+
+    @app.get("/pwa-512x512.png", include_in_schema=False)
+    async def serve_pwa_icon_512():
+        icon_path = FRONTEND_DIST_DIR / "pwa-512x512.png"
+        if icon_path.is_file():
+            return FileResponse(str(icon_path), media_type="image/png", headers={"Cache-Control": "no-cache"})
+        return JSONResponse(status_code=404, content={"detail": "PWA icon not found"})
+
+    @app.get("/sw.js", include_in_schema=False)
+    async def serve_service_worker():
+        sw_path = FRONTEND_DIST_DIR / "sw.js"
+        if sw_path.is_file():
+            return FileResponse(
+                str(sw_path),
+                media_type="application/javascript",
+                headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+            )
+        return JSONResponse(status_code=404, content={"detail": "Service worker not found"})
+
+    @app.get("/boschtab_logo.png", include_in_schema=False)
+    @app.get("/favicon.svg", include_in_schema=False)
     @app.get("/favicon.ico", include_in_schema=False)
     async def serve_favicon():
+        tab_logo_path = FRONTEND_DIST_DIR / "boschtab_logo.png"
+        if tab_logo_path.is_file():
+            return FileResponse(str(tab_logo_path), media_type="image/png")
+        favicon_path = FRONTEND_DIST_DIR / "favicon.svg"
+        if favicon_path.is_file():
+            return FileResponse(str(favicon_path), media_type="image/svg+xml")
         logo_path = FRONTEND_DIST_DIR / "bosch-logo.svg"
         if logo_path.is_file():
             return FileResponse(str(logo_path), media_type="image/svg+xml")

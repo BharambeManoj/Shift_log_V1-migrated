@@ -1,0 +1,28 @@
+{
+  "id": "/login",
+  "name": "Bosch ShiftLog Pro",
+  "short_name": "ShiftLog Pro",
+  "description": "Industrial Shift Logbook Management System - Tracking shift tasks, KPIs, and handovers.",
+  "start_url": "/login",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "theme_color": "#005691",
+  "background_color": "#121214",
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "/pwa-192x192.png?v=4",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png?v=4",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

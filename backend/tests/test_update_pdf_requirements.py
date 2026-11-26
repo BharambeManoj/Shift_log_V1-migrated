@@ -443,43 +443,6 @@ def test_database_driven_shifts(client, test_db):
     assert "D" not in [s["shift_code"] for s in active_shifts]
 
 
-def test_outlook_email_draft_no_file_download(client, test_db):
-    """Test Case 10: Outlook mail draft generation returns valid mailto_url and HTML without downloading files."""
-    login_admin(client)
-    # Register supervisor and create a log
-    client.post("/api/admin/supervisors", json={
-        "username": "sup_email_test",
-        "full_name": "Email Test Supervisor",
-        "password": "Password123!Safe",
-        "main_department_id": 1,
-    })
-    client.post("/api/auth/logout")
-    login_user(client, "sup_email_test", "Password123!Safe")
-    log_res = client.post("/api/shift-logs", json={
-        "sub_department_id": 1,
-        "shift_date": "2026-11-24",
-        "shift_type": "first",
-        "briefing_summary": "Email draft verification shift log",
-        "kpis": [{
-            "kpi_name": "On-Time Delivery",
-            "target_value": 95.0,
-            "actual_value": 97.0,
-            "measurement_direction": "higher_is_better"
-        }]
-    })
-    assert log_res.status_code == 201
-    log_id = log_res.json()["id"]
-
-    res = client.post(f"/api/shift-logs/{log_id}/email-draft", json={})
-    assert res.status_code == 200
-    data = res.json()
-    assert "subject" in data
-    assert "html_body" in data
-    assert "mailto_url" in data
-    assert data["mailto_url"].startswith("mailto:?")
-    assert "Shift" in data["subject"]
-
-
 def test_password_strength_validation_returns_400_not_500(client, test_db):
     """Test that password complexity validation returns 400 Bad Request with descriptive message, not 500."""
     login_admin(client)

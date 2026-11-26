@@ -425,6 +425,29 @@ class ShiftLogRepository:
         return conn.execute(query, (department_id, department_id, department_id)).fetchall()
 
     @staticmethod
+    def get_pending_notifications_for_supervisor(
+        conn: Any,
+        supervisor_id: int,
+    ) -> List[Any]:
+        """Finds unacknowledged shift logs explicitly assigned to the given supervisor."""
+        query = """
+            SELECT sl.id, sl.log_id, sl.shift_date, sl.shift_type, sl.briefing_summary,
+                   sl.target_outcome, sl.created_at,
+                   d.name as department_name,
+                   sd.name as sub_department_name,
+                   u.full_name as supervisor_name
+            FROM shift_logs sl
+            LEFT JOIN departments d ON sl.department_id = d.id
+            LEFT JOIN sub_departments sd ON sl.sub_department_id = sd.id
+            JOIN users u ON sl.supervisor_id = u.id
+            WHERE sl.acknowledge_to_supervisor_id = ?
+              AND sl.handover_status != 'acknowledged'
+            ORDER BY sl.id DESC
+            LIMIT 20;
+        """
+        return conn.execute(query, (supervisor_id,)).fetchall()
+
+    @staticmethod
     def mark_as_acknowledged(
         conn: Any,
         source_shift_log_id: int,

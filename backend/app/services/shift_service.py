@@ -2,20 +2,21 @@
 
 Enforces business rules for shift log creation, sub-department permissions,
 KPI calculation and persistence, admin editing before acknowledgement,
-acknowledgement locking point, desktop Outlook compose integration, and audit trail preservation.
+acknowledgement locking point, and audit trail preservation.
 """
 import base64
-import html
-import os
-import subprocess
-import tempfile
-import urllib.parse
+import re
 from datetime import datetime, timezone
+from email.header import Header
+from email.mime.image import MIMEImage
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 from fastapi import HTTPException, status
 
 from ..config import settings
+from .email_template import build_bosch_shift_email
 from ..database.connection import get_db_connection, get_db_transaction
 from ..repositories.shift_log_repo import ShiftLogRepository
 from ..repositories.department_repo import DepartmentRepository
@@ -639,6 +640,31 @@ class ShiftService:
                 )
             return result
 
+    @staticmethod
+    def get_my_pending_notifications(
+        supervisor_id: int,
+        db_path: Optional[str] = None,
+    ) -> dict:
+        """Returns pending handover shift logs assigned to the logged-in supervisor."""
+        with get_db_connection(db_path) as conn:
+            rows = ShiftLogRepository.get_pending_notifications_for_supervisor(conn, supervisor_id)
+            items = [
+                {
+                    "id": r["id"],
+                    "log_id": r.get("log_id") or f"#{r['id']}",
+                    "shift_date": str(r["shift_date"]),
+                    "shift_type": r["shift_type"],
+                    "supervisor_name": r["supervisor_name"],
+                    "department_name": r.get("department_name") or "",
+                    "sub_department_name": r.get("sub_department_name") or "",
+                    "target_outcome": r.get("target_outcome") or "achieved",
+                    "briefing_summary": r.get("briefing_summary") or "",
+                    "created_at": str(r.get("created_at") or ""),
+                }
+                for r in rows
+            ]
+            return {"count": len(items), "items": items}
+
     # -------------------------------------------------------------------------
     # Today's Shift Logs (3 Fixed Cards: First Shift A, Second Shift B, Third Shift C)
     # -------------------------------------------------------------------------
@@ -912,294 +938,94 @@ class ShiftService:
             )
 
     # -------------------------------------------------------------------------
-    # Outlook HTML Email Template Generation (Phase 7)
+    # Bosch Dark Outlook EML Generation
     # -------------------------------------------------------------------------
     @staticmethod
-    def build_shift_log_email_html(
-        log_detail: ShiftLogDetailResponse,
-        logo_src: Optional[str] = None,
-        use_cid_supergraphic: bool = False,
-    ) -> Dict[str, str]:
-        display_id = html.escape(str(log_detail.log_id or f"#{log_detail.id}"))
-        dept_display = html.escape(str(log_detail.sub_department_name or log_detail.department_name or ""))
-        shift_date = html.escape(str(log_detail.shift_date or ""))
-        shift_type_raw = str(log_detail.shift_type or "first").lower()
-        supervisor_name = html.escape(str(log_detail.supervisor_name or ""))
-        ack_to_name = html.escape(str(log_detail.acknowledge_to_name or "Unassigned"))
-
-        # Shift naming strictly follows Phase 2: First Shift (A), Second Shift (B), Third Shift (C)
-        shift_labels = {
-            "first": ("First Shift (A)", "#eff6ff", "#1d4ed8", "#bfdbfe"),
-            "second": ("Second Shift (B)", "#f5f3ff", "#4f46e5", "#ddd6fe"),
-            "third": ("Third Shift (C)", "#f8fafc", "#334155", "#cbd5e1"),
-        }
-        shift_label, shift_bg, shift_fg, shift_border = shift_labels.get(
-            shift_type_raw, (f"{shift_type_raw.capitalize()} Shift", "#f3f4f6", "#374151", "#d1d5db")
-        )
-
-        is_achieved = str(log_detail.target_outcome).lower() == "achieved"
-        outcome_label = "Target Achieved" if is_achieved else "Target Not Achieved"
-        outcome_color = "#15803d" if is_achieved else "#b91c1c"
-        outcome_bg = "#f0fdf4" if is_achieved else "#fef2f2"
-        outcome_border = "#bbf7d0" if is_achieved else "#fecaca"
-
-        is_ack = (
-            str(log_detail.handover_status).lower() == "acknowledged"
-            or bool(log_detail.acknowledged_by_name)
-        )
-        ack_label = "Acknowledged" if is_ack else "Pending Handover"
-        ack_color = "#15803d" if is_ack else "#b45309"
-        ack_bg = "#f0fdf4" if is_ack else "#fffbeb"
-        ack_border = "#bbf7d0" if is_ack else "#fde68a"
-
-        # KPIs table construction
-        kpi_rows_html = []
-        kpis_list = log_detail.kpis or []
-        for idx, k in enumerate(kpis_list, start=1):
-            k_name = html.escape(str(k.kpi_name or f"KPI #{idx}"))
-            k_target = f"{k.target_value}" if k.target_value is not None else "N/A"
-            k_actual = f"{k.actual_value}" if k.actual_value is not None else "N/A"
-            k_dir = "Higher Is Better" if k.measurement_direction == "higher_is_better" else "Lower Is Better"
-            k_achieved = str(k.target_outcome).lower() == "achieved"
-            k_badge_color = "#15803d" if k_achieved else "#b91c1c"
-            k_badge_bg = "#f0fdf4" if k_achieved else "#fef2f2"
-            k_badge_label = "Achieved" if k_achieved else "Not Achieved"
-
-            failure_html = ""
-            if not k_achieved:
-                reason = html.escape(str(k.reason_not_achieved or "N/A"))
-                action = html.escape(str(k.corrective_action or k.next_shift_instructions or "N/A"))
-                person = html.escape(str(k.responsible_person or "N/A"))
-                target_date = html.escape(str(k.target_completion_date or "Next Shift"))
-                failure_html = f"""
-                <tr style="background-color:#fff5f5;">
-                  <td colspan="5" style="padding:10px 14px;border:1px solid #fed7d7;font-size:12px;color:#742a2a;">
-                    <strong>Reason:</strong> {reason} &nbsp;|&nbsp;
-                    <strong>Corrective Action:</strong> {action} &nbsp;|&nbsp;
-                    <strong>Responsible:</strong> {person} &nbsp;|&nbsp;
-                    <strong>Target Completion:</strong> {target_date}
-                  </td>
-                </tr>
-                """
-
-            kpi_rows_html.append(f"""
-            <tr style="border-bottom:1px solid #e2e8f0;">
-              <td style="padding:10px 14px;font-size:13px;font-weight:600;color:#0f172a;">{k_name}</td>
-              <td style="padding:10px 14px;font-size:13px;color:#334155;text-align:center;">{k_target}</td>
-              <td style="padding:10px 14px;font-size:13px;color:#334155;text-align:center;">{k_actual}</td>
-              <td style="padding:10px 14px;font-size:12px;color:#64748b;text-align:center;">{k_dir}</td>
-              <td style="padding:10px 14px;text-align:center;">
-                <span style="display:inline-block;padding:3px 10px;font-size:11px;font-weight:700;color:{k_badge_color};background-color:{k_badge_bg};border-radius:12px;">{k_badge_label}</span>
-              </td>
-            </tr>
-            {failure_html}
-            """)
-
-        kpis_table_body = "".join(kpi_rows_html) if kpi_rows_html else """
-        <tr><td colspan="5" style="padding:14px;text-align:center;color:#64748b;font-size:13px;">No recorded KPIs for this shift.</td></tr>
-        """
-
-        briefing_text = html.escape(str(log_detail.briefing_summary or "No briefing notes entered."))
-        briefing_html = briefing_text.replace("\n", "<br/>")
-
-        logo_img_tag = ""
-        if logo_src:
-            logo_img_tag = f'<img src="{logo_src}" alt="Bosch Logo" height="34" style="height:34px;border:0;display:block;" />'
-
-        subject = f"[ShiftLog] {display_id} — {dept_display} | {shift_date} ({shift_label}) — {outcome_label.upper()}"
-
-        html_body = f"""<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>{subject}</title>
-</head>
-<body style="font-family:'Segoe UI',Arial,sans-serif;background-color:#f1f5f9;margin:0;padding:24px;color:#1e293b;">
-  <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:760px;margin:0 auto;background-color:#ffffff;border:1px solid #cbd5e1;border-radius:10px;overflow:hidden;box-shadow:0 4px 6px -1px rgba(0,0,0,0.05);">
-    <!-- Header -->
-    <tr style="background-color:#0f172a;color:#ffffff;">
-      <td style="padding:20px 24px;">
-        <table width="100%" cellpadding="0" cellspacing="0" border="0">
-          <tr>
-            <td>
-              <div style="font-size:20px;font-weight:700;letter-spacing:-0.5px;">{display_id}</div>
-              <div style="font-size:13px;color:#94a3b8;margin-top:2px;">{dept_display} &bull; {shift_date}</div>
-            </td>
-            <td align="right">
-              {logo_img_tag}
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-    <!-- Overview Pills -->
-    <tr>
-      <td style="padding:18px 24px;background-color:#f8fafc;border-bottom:1px solid #e2e8f0;">
-        <table width="100%" cellpadding="0" cellspacing="0" border="0" style="font-size:12px;">
-          <tr>
-            <td width="25%"><strong>Shift:</strong> <span style="display:inline-block;padding:2px 8px;background-color:{shift_bg};color:{shift_fg};border-radius:6px;font-weight:600;">{shift_label}</span></td>
-            <td width="25%"><strong>Supervisor:</strong> {supervisor_name}</td>
-            <td width="25%"><strong>Acknowledge To:</strong> {ack_to_name}</td>
-            <td width="25%" align="right">
-              <span style="display:inline-block;padding:3px 10px;font-weight:700;color:{outcome_color};background-color:{outcome_bg};border:1px solid {outcome_border};border-radius:12px;">{outcome_label}</span>
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-    <!-- KPIs Section -->
-    <tr>
-      <td style="padding:24px;">
-        <div style="font-size:14px;font-weight:700;color:#0f172a;margin-bottom:12px;text-transform:uppercase;letter-spacing:0.5px;">Recorded Shift KPIs ({len(kpis_list)})</div>
-        <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;border-collapse:collapse;">
-          <thead style="background-color:#f1f5f9;border-bottom:1px solid #cbd5e1;">
-            <tr>
-              <th align="left" style="padding:10px 14px;font-size:12px;color:#475569;">KPI Name</th>
-              <th align="center" style="padding:10px 14px;font-size:12px;color:#475569;">Target</th>
-              <th align="center" style="padding:10px 14px;font-size:12px;color:#475569;">Actual</th>
-              <th align="center" style="padding:10px 14px;font-size:12px;color:#475569;">Measurement Direction</th>
-              <th align="center" style="padding:10px 14px;font-size:12px;color:#475569;">Outcome</th>
-            </tr>
-          </thead>
-          <tbody>
-            {kpis_table_body}
-          </tbody>
-        </table>
-        
-        <!-- Briefing Notes -->
-        <div style="margin-top:24px;font-size:14px;font-weight:700;color:#0f172a;margin-bottom:8px;text-transform:uppercase;letter-spacing:0.5px;">Shift Briefing &amp; Handover Notes</div>
-        <div style="padding:14px;background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;line-height:1.6;color:#334155;">
-          {briefing_html}
-        </div>
-      </td>
-    </tr>
-    <!-- Footer -->
-    <tr>
-      <td style="padding:14px 24px;background-color:#f8fafc;border-top:1px solid #e2e8f0;font-size:11px;color:#94a3b8;text-align:center;">
-        Generated by ShiftLog Pro &bull; Confidential Industrial Operations Document
-      </td>
-    </tr>
-  </table>
-</body>
-</html>"""
-
-        # Plain text for mailto URL
-        plain_lines = [
-            f"Shift Log: {display_id}",
-            f"Department: {dept_display}",
-            f"Shift Date: {shift_date}",
-            f"Shift: {shift_label}",
-            f"Supervisor: {supervisor_name}",
-            f"Status: {outcome_label}",
-            "",
-            f"--- Recorded KPIs ({len(kpis_list)}) ---",
-        ]
-        for k in kpis_list:
-            k_name = k.kpi_name or "KPI"
-            plain_lines.append(f"• {k_name} | Target: {k.target_value} | Actual: {k.actual_value} -> {k.target_outcome.replace('_', ' ').title()}")
-            if str(k.target_outcome).lower() != "achieved":
-                plain_lines.append(f"  Reason: {k.reason_not_achieved}")
-                plain_lines.append(f"  Corrective Action: {k.corrective_action or k.next_shift_instructions}")
-                plain_lines.append(f"  Responsible: {k.responsible_person} | Target Date: {k.target_completion_date or 'Next Shift'}")
-
-        plain_lines.extend(["", "--- Briefing Notes ---", log_detail.briefing_summary or ""])
-        body_plain = "\n".join(plain_lines)
-
-        mailto_url = f"mailto:?subject={urllib.parse.quote(subject)}&body={urllib.parse.quote(body_plain)}"
-
-        return {
-            "subject": subject,
-            "html_body": html_body,
-            "log_id": log_detail.log_id or f"#{log_detail.id}",
-            "mailto_url": mailto_url,
-        }
+    def _sanitize_email_header(value: Optional[str]) -> str:
+        """Strips CR/LF/NULL bytes to prevent MIME header injection."""
+        if not value:
+            return ""
+        return re.sub(r"[\r\n\x00]+", " ", str(value)).strip()
 
     @staticmethod
-    def open_outlook_draft_or_return_html(
+    def generate_shift_log_eml(
         log_id: int,
         current_user: Dict[str, Any],
         logo_png_base64: Optional[str] = None,
+        to_recipients: Optional[List[str]] = None,
+        cc_recipients: Optional[List[str]] = None,
+        from_address: Optional[str] = None,
         db_path: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """Opens a new compose window in Desktop Outlook without downloading files."""
+    ) -> Tuple[bytes, str]:
+        """Generates a standards-compliant MIME .eml message in memory using the Bosch dark template."""
         log_detail = ShiftService.get_shift_log_detail(log_id, current_user, db_path=db_path)
 
-        project_root = Path(__file__).resolve().parents[3]
-        public_dir = project_root / "frontend" / "public"
-        supergraphic_path = public_dir / "bosch-supergraphic.png"
-        svg_logo_path = public_dir / "bosch-logo.svg"
+        raw_png_bytes: Optional[bytes] = None
+        logo_src: Optional[str] = None
 
-        has_supergraphic = supergraphic_path.exists()
-        has_svg_logo = svg_logo_path.exists()
-
-        fallback_logo_data_uri = None
-        raw_png_bytes = None
         if logo_png_base64:
-            clean_b64 = logo_png_base64.split(",")[-1].strip()
+            clean_b64 = str(logo_png_base64).split(",")[-1].strip()
             try:
-                raw_png_bytes = base64.b64decode(clean_b64)
-                fallback_logo_data_uri = f"data:image/png;base64,{clean_b64}"
+                raw_png_bytes = base64.b64decode(clean_b64, validate=True)
+                logo_src = "cid:bosch_logo"
             except Exception:
                 raw_png_bytes = None
+                logo_src = None
 
-        if not fallback_logo_data_uri and has_svg_logo:
-            svg_bytes = svg_logo_path.read_bytes()
-            svg_b64 = base64.b64encode(svg_bytes).decode("ascii")
-            fallback_logo_data_uri = f"data:image/svg+xml;base64,{svg_b64}"
+        if not logo_src:
+            project_root = Path(__file__).resolve().parents[3]
+            svg_logo_path = project_root / "frontend" / "public" / "bosch-logo.svg"
+            if svg_logo_path.exists():
+                svg_b64 = base64.b64encode(svg_logo_path.read_bytes()).decode("ascii")
+                logo_src = f"data:image/svg+xml;base64,{svg_b64}"
 
-        fallback_email = ShiftService.build_shift_log_email_html(
-            log_detail,
-            logo_src=fallback_logo_data_uri,
-            use_cid_supergraphic=False,
-        )
+        email_data = build_bosch_shift_email(log_detail, logo_src=logo_src)
 
-        launched_in_outlook = False
-        if os.name == "nt":
-            temp_html_path = None
-            temp_subj_path = None
-            try:
-                with tempfile.NamedTemporaryFile(mode="w", suffix=".html", encoding="utf-8", delete=False) as hf:
-                    hf.write(fallback_email["html_body"])
-                    temp_html_path = hf.name
+        alt_part = MIMEMultipart("alternative")
+        alt_part.attach(MIMEText(email_data["plain_body"], "plain", "utf-8"))
+        alt_part.attach(MIMEText(email_data["html_body"], "html", "utf-8"))
 
-                with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", encoding="utf-8", delete=False) as sf:
-                    sf.write(fallback_email["subject"])
-                    temp_subj_path = sf.name
+        if raw_png_bytes:
+            root_msg = MIMEMultipart("related")
+            root_msg.attach(alt_part)
+            img_part = MIMEImage(raw_png_bytes, _subtype="png")
+            img_part.add_header("Content-ID", "<bosch_logo>")
+            img_part.add_header("Content-Disposition", "inline", filename="bosch-logo.png")
+            root_msg.attach(img_part)
+        else:
+            root_msg = alt_part
 
-                subj_str = str(temp_subj_path).replace("'", "''")
-                html_str = str(temp_html_path).replace("'", "''")
+        clean_subject = ShiftService._sanitize_email_header(email_data["subject"])
+        root_msg["Subject"] = Header(clean_subject, "utf-8")
+        root_msg["MIME-Version"] = "1.0"
+        root_msg["X-Unsent"] = "1"
 
-                ps_script = (
-                    "$ErrorActionPreference = 'Stop'; "
-                    "$outlook = New-Object -ComObject Outlook.Application; "
-                    "$mail = $outlook.CreateItem(0); "
-                    f"$mail.Subject = [System.IO.File]::ReadAllText('{subj_str}', [System.Text.Encoding]::UTF8); "
-                    f"$mail.HTMLBody = [System.IO.File]::ReadAllText('{html_str}', [System.Text.Encoding]::UTF8); "
-                    "$mail.Display($false); "
-                )
+        if from_address:
+            clean_from = ShiftService._sanitize_email_header(from_address)
+            if clean_from:
+                root_msg["From"] = clean_from
 
-                res = subprocess.run(
-                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                )
-                if res.returncode == 0:
-                    launched_in_outlook = True
-            except Exception:
-                launched_in_outlook = False
-            finally:
-                for p in (temp_html_path, temp_subj_path):
-                    if p and os.path.exists(p):
-                        try:
-                            os.remove(p)
-                        except OSError:
-                            pass
+        if to_recipients:
+            cleaned_to = [
+                ShiftService._sanitize_email_header(r)
+                for r in to_recipients
+                if ShiftService._sanitize_email_header(r)
+            ]
+            if cleaned_to:
+                root_msg["To"] = ", ".join(cleaned_to)
 
-        return {
-            "launched_in_outlook": launched_in_outlook,
-            "subject": fallback_email["subject"],
-            "html_body": fallback_email["html_body"],
-            "log_id": fallback_email["log_id"],
-            "mailto_url": fallback_email["mailto_url"],
-        }
+        if cc_recipients:
+            cleaned_cc = [
+                ShiftService._sanitize_email_header(r)
+                for r in cc_recipients
+                if ShiftService._sanitize_email_header(r)
+            ]
+            if cleaned_cc:
+                root_msg["Cc"] = ", ".join(cleaned_cc)
+
+        raw_log_id = str(log_detail.log_id or f"{log_detail.id}")
+        safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", raw_log_id).strip("._") or str(log_detail.id)
+        filename = f"ShiftLog_{safe_id}.eml" if not safe_id.lower().startswith("shiftlog_") else f"{safe_id}.eml"
+
+        return root_msg.as_bytes(), filename
+

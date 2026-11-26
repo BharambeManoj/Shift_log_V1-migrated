@@ -17,7 +17,7 @@ class ApiError extends Error {
   }
 }
 
-// Loads /bosch-logo.svg from the public folder and converts it to a high-DPI PNG data URL for Outlook
+  // Loads /bosch-logo.svg and converts it to a high-DPI PNG data URL for Outlook inline CID embedding
 let cachedBoschLogoPng = null;
 const getBoschLogoPngBase64 = () => {
   if (cachedBoschLogoPng) return Promise.resolve(cachedBoschLogoPng);
@@ -143,20 +143,49 @@ export const api = {
   createShiftLog: (payload) => request('/api/shift-logs', { method: 'POST', body: JSON.stringify(payload) }),
   updateShiftLog: (id, payload) => request(`/api/shift-logs/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   getPendingHandovers: (deptId) => request(`/api/shift-logs/pending-handover?department_id=${deptId}`),
+  getMyPendingNotifications: () => request('/api/shift-logs/my-pending-notifications'),
   acknowledgeHandover: (sourceId, payload) => request(`/api/shift-logs/${sourceId}/acknowledge`, { method: 'POST', body: JSON.stringify(payload) }),
-  generateEmailDraft: async (id) => {
+  downloadShiftLogEml: async (id) => {
     const logoPngBase64 = await getBoschLogoPngBase64();
-    return request(`/api/shift-logs/${id}/email-draft`, {
+    const res = await fetch(`/api/shift-logs/${id}/email-eml`, {
       method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
       body: JSON.stringify({ logo_png_base64: logoPngBase64 }),
     });
-  },
-  openEmailDraft: async (id) => {
-    const res = await api.generateEmailDraft(id);
-    if (!res.launched_in_outlook && res.mailto_url) {
-      window.location.href = res.mailto_url;
+
+    if (!res.ok) {
+      let errMsg = `Failed to generate EML file (HTTP ${res.status}).`;
+      try {
+        const errData = await res.json();
+        errMsg = errData.detail || errData.error || errMsg;
+      } catch {
+        // Non-JSON error response
+      }
+      throw new ApiError(errMsg, res.status, null);
     }
-    return res;
+
+    const disposition = res.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    const filename = (match && match[1]) ? match[1] : `ShiftLog_${id}.eml`;
+
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    try {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    return { downloaded: true, filename };
   },
 
   // Admin

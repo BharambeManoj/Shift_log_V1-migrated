@@ -126,9 +126,11 @@ def preflight_checks(settings):
         print("            Run 'npm run build' inside frontend/ to build production UI.")
 
     # 2. Check Database Connectivity
-    print(f"  [*] Connecting to MariaDB on {settings.DB_HOST}:{settings.DB_PORT} (DB: {settings.DB_NAME})...")
-    from backend.app.database.connection import get_db_connection
+    from backend.app.database.connection import get_db_connection, get_effective_db_port
     from backend.app.database.init_db import init_database
+
+    effective_port = get_effective_db_port()
+    print(f"  [*] Connecting to MariaDB on {settings.DB_HOST}:{effective_port} (DB: {settings.DB_NAME})...")
 
     db_ready = False
     for attempt in range(1, 4):

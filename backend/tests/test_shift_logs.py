@@ -292,3 +292,57 @@ def test_department_supervisors_and_acknowledge_to_workflow(client: TestClient, 
     assert detail["acknowledge_to_name"] == "Supervisor Sup_Beta"
 
 
+def test_create_shift_log_with_optional_kpis_and_briefing(client: TestClient, test_db):
+    """Verifies creating a shift log with empty kpis and empty briefing_summary succeeds."""
+    create_supervisor(test_db, "sup_opt", dept_id=1)
+    login_user(client, "sup_opt")
+
+    create_resp = client.post("/api/shift-logs", json={
+        "department_id": 1,
+        "shift_date": "2026-10-15",
+        "shift_type": "first",
+        "briefing_summary": "",
+        "kpis": [],
+    })
+    assert create_resp.status_code == 201
+    data = create_resp.json()
+    assert data["briefing_summary"] == ""
+    assert data["target_outcome"] == "achieved"
+    assert data["kpis"] == []
+
+
+def test_my_pending_notifications_for_assigned_supervisor(client: TestClient, test_db):
+    """Verifies my-pending-notifications returns unacknowledged logs assigned to the logged-in supervisor."""
+    create_supervisor(test_db, "manoj_sup", dept_id=1)
+    pranav_id = create_supervisor(test_db, "pranav_sup", dept_id=1)
+
+    login_user(client, "manoj_sup")
+    create_resp = client.post("/api/shift-logs", json={
+        "department_id": 1,
+        "shift_date": "2026-11-26",
+        "shift_type": "first",
+        "briefing_summary": "Handover to Pranav",
+        "acknowledge_to_supervisor_id": pranav_id,
+        "kpis": [],
+    })
+    assert create_resp.status_code == 201
+    created_id = create_resp.json()["id"]
+
+    # Manoj has 0 pending notifications assigned to him
+    manoj_notif = client.get("/api/shift-logs/my-pending-notifications")
+    assert manoj_notif.status_code == 200
+    assert manoj_notif.json()["count"] == 0
+
+    # Pranav logs in and sees 1 pending notification from Manoj
+    client.post("/api/auth/logout")
+    login_user(client, "pranav_sup")
+    pranav_notif = client.get("/api/shift-logs/my-pending-notifications")
+    assert pranav_notif.status_code == 200
+    body = pranav_notif.json()
+    assert body["count"] == 1
+    assert body["items"][0]["id"] == created_id
+    assert body["items"][0]["supervisor_name"] == "Supervisor Manoj_Sup"
+
+
+
+

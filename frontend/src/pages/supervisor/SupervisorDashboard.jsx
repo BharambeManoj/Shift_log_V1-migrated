@@ -67,6 +67,7 @@ export function SupervisorDashboard({ mode }) {
   const [detailLoading, setDetailLoading] = useState(false);
   const [emailingLogId, setEmailingLogId] = useState(null);
   const [emailStatus, setEmailStatus] = useState('');
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     const deptId = user?.main_department_id || user?.department_id;
@@ -150,17 +151,14 @@ export function SupervisorDashboard({ mode }) {
   };
 
   const handleEmailLog = async (logId) => {
+    if (emailingLogId === logId) return;
     setEmailingLogId(logId);
     setEmailStatus('');
     try {
-      const res = await api.openEmailDraft(logId);
-      if (res.launched_in_outlook) {
-        setEmailStatus('Shift log email composed directly in Desktop Outlook.');
-      } else {
-        setEmailStatus('Composing shift log email via mail client.');
-      }
+      await api.downloadShiftLogEml(logId);
+      setEmailStatus('Bosch Shift Log email generated successfully. Open the downloaded EML file in Outlook to review and send.');
     } catch (error) {
-      console.error('Failed to prepare shift log email:', error);
+      alert(error.message || 'Failed to generate Bosch Shift Log EML file.');
     } finally {
       setEmailingLogId(null);
     }
@@ -170,7 +168,13 @@ export function SupervisorDashboard({ mode }) {
     const updated = await api.getShiftLog(logId);
     setDetailLog(updated);
     fetchLogs();
+    setRefreshKey((k) => k + 1);
   };
+
+  const handleRefreshAll = useCallback(() => {
+    fetchLogs();
+    setRefreshKey((k) => k + 1);
+  }, [fetchLogs]);
 
   const allThreeTodayShiftsLogged = !isPreviousView && logs.length >= 3;
 
@@ -248,7 +252,7 @@ export function SupervisorDashboard({ mode }) {
             {/* Refresh button */}
             <button
               type="button"
-              onClick={fetchLogs}
+              onClick={handleRefreshAll}
               title="Refresh Shifts"
               className="inline-flex items-center p-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 text-app-text border border-app-border transition-colors"
             >
@@ -263,6 +267,7 @@ export function SupervisorDashboard({ mode }) {
             onLogUpdated={fetchLogs}
             showHeader={false}
             compactDesktop={true}
+            refreshTrigger={refreshKey}
             filterParams={subDeptFilter ? { sub_department_id: Number(subDeptFilter) } : {}}
           />
         </div>
@@ -274,7 +279,7 @@ export function SupervisorDashboard({ mode }) {
             setIsFormOpen(false);
             setEditingLog(null);
           }}
-          onSuccess={fetchLogs}
+          onSuccess={handleRefreshAll}
           editLog={editingLog}
           assignedDeptId={user?.main_department_id || user?.department_id}
         />
@@ -359,7 +364,7 @@ export function SupervisorDashboard({ mode }) {
 
       {/* Today's Shift Logs Section — Fixed 3 Cards (First A, Second B, Third C) */}
       {!isPreviousView && (
-        <TodayShiftLogsSection onLogUpdated={fetchLogs} />
+        <TodayShiftLogsSection onLogUpdated={fetchLogs} refreshTrigger={refreshKey} />
       )}
 
       {/* Filters Card — ONLY shown in Previous Shift Logs view */}
@@ -585,7 +590,7 @@ export function SupervisorDashboard({ mode }) {
                             disabled={emailingLogId === log.id}
                             onClick={() => handleEmailLog(log.id)}
                             className="p-1.5 rounded-lg text-primary hover:bg-cyan-50 transition-colors disabled:opacity-50"
-                            title="Compose Outlook Email"
+                            title="Download Bosch EML for Outlook"
                           >
                             <Mail className="w-4 h-4 text-cyan-600" />
                           </button>
@@ -664,7 +669,7 @@ export function SupervisorDashboard({ mode }) {
           setIsFormOpen(false);
           setEditingLog(null);
         }}
-        onSuccess={fetchLogs}
+        onSuccess={handleRefreshAll}
         editLog={editingLog}
         assignedDeptId={user?.main_department_id || user?.department_id}
       />

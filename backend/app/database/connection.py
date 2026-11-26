@@ -21,6 +21,50 @@ from ..config import settings
 # Global SQLAlchemy Engine with connection pool
 _mariadb_engine: Optional[Engine] = None
 _test_engine: Optional[Engine] = None
+_effective_port: Optional[int] = None
+
+
+def get_effective_db_port() -> int:
+    """Returns settings.DB_PORT or falls back to alternative port (3300/3306) if reachable."""
+    global _effective_port
+    if _effective_port is not None:
+        return _effective_port
+
+    primary = settings.DB_PORT
+    alt = 3300 if primary == 3306 else 3306
+
+    try:
+        conn = pymysql.connect(
+            host=settings.DB_HOST,
+            port=primary,
+            user=settings.DB_USER,
+            password=settings.DB_PASSWORD,
+            database=settings.DB_NAME,
+            connect_timeout=1,
+        )
+        conn.close()
+        _effective_port = primary
+        return _effective_port
+    except Exception:
+        pass
+
+    try:
+        conn = pymysql.connect(
+            host=settings.DB_HOST,
+            port=alt,
+            user=settings.DB_USER,
+            password=settings.DB_PASSWORD,
+            database=settings.DB_NAME,
+            connect_timeout=1,
+        )
+        conn.close()
+        _effective_port = alt
+        return _effective_port
+    except Exception:
+        pass
+
+    _effective_port = primary
+    return _effective_port
 
 
 def get_engine(db_name: Optional[str] = None) -> Engine:
@@ -28,6 +72,7 @@ def get_engine(db_name: Optional[str] = None) -> Engine:
     global _mariadb_engine, _test_engine
 
     target_db = db_name or settings.DB_NAME
+    effective_port = get_effective_db_port()
 
     if target_db == "shift_logbook_test":
         if _test_engine is None:
@@ -36,7 +81,7 @@ def get_engine(db_name: Optional[str] = None) -> Engine:
                 username=settings.DB_USER,
                 password=settings.DB_PASSWORD,
                 host=settings.DB_HOST,
-                port=settings.DB_PORT,
+                port=effective_port,
                 database="shift_logbook_test",
                 query={"charset": settings.DB_CHARSET},
             )
@@ -51,8 +96,17 @@ def get_engine(db_name: Optional[str] = None) -> Engine:
         return _test_engine
 
     if _mariadb_engine is None:
+        db_url = URL.create(
+            drivername="mysql+pymysql",
+            username=settings.DB_USER,
+            password=settings.DB_PASSWORD,
+            host=settings.DB_HOST,
+            port=effective_port,
+            database=settings.DB_NAME,
+            query={"charset": settings.DB_CHARSET},
+        )
         _mariadb_engine = create_engine(
-            settings.get_database_url(),
+            db_url,
             pool_size=settings.DB_POOL_SIZE,
             max_overflow=settings.DB_MAX_OVERFLOW,
             pool_timeout=settings.DB_POOL_TIMEOUT,
