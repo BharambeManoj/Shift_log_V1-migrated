@@ -34,7 +34,7 @@
 
   /* Bosch Supergraphic Spectrum Accent Bar */
   .bosch-spectrum-bar {
-    background-image: url('/bosch-supergraphic.png');
+    background-image: url('/shiftlogbook/bosch-supergraphic.png');
     background-size: cover;
     background-position: center;
   }
@@ -43,7 +43,7 @@
   .bosch-hero-card {
     position: relative;
     overflow: hidden;
-    background: linear-gradient(135deg, rgba(15, 23, 42, 0.88) 0%, rgba(30, 41, 59, 0.82) 100%), url('/bosch-supergraphic.png');
+    background: linear-gradient(135deg, rgba(15, 23, 42, 0.88) 0%, rgba(30, 41, 59, 0.82) 100%), url('/shiftlogbook/bosch-supergraphic.png');
     background-size: cover;
     background-position: center;
     border: 1px solid rgba(255, 255, 255, 0.12);

@@ -209,7 +209,11 @@ if FRONTEND_DIST_DIR.exists():
         # SPA fallback: return index.html for React Router
         index_html = FRONTEND_DIST_DIR / "index.html"
         if index_html.is_file():
-            return FileResponse(str(index_html), media_type="text/html")
+            return FileResponse(
+                str(index_html),
+                media_type="text/html",
+                headers={"Cache-Control": "no-cache"},
+            )
 
         return JSONResponse(
             status_code=404,

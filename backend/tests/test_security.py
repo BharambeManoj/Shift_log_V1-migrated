@@ -165,9 +165,10 @@ def test_session_cookie_security_attributes(client: TestClient, test_db):
     resp = client.post("/api/auth/login", json={"username": "admin_cookie", "password": "ValidPassword@2026"})
     assert resp.status_code == 200
 
+    from app.config import settings
     set_cookie_header = resp.headers.get("set-cookie", "")
     assert "httponly" in set_cookie_header.lower()
-    assert "path=/api" in set_cookie_header.lower()
+    assert f"path={settings.SESSION_COOKIE_PATH}".lower() in set_cookie_header.lower()
     assert "samesite=lax" in set_cookie_header.lower()
 
 

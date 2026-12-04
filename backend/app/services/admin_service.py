@@ -68,21 +68,26 @@ class AdminService:
             total_supervisors = sup_row["total"] or 0
             active_supervisors = sup_row["active"] or 0
 
-            # 3. Department breakdown
+            # 3. Department breakdown (all active Main Departments)
             dept_rows = conn.execute("""
                 SELECT 
-                    d.id as department_id,
-                    d.name as department_name,
-                    COALESCE(d.code, '') as department_code,
+                    md.id as department_id,
+                    md.name as department_name,
+                    '' as department_code,
                     COUNT(sl.id) as total_logs,
                     SUM(CASE WHEN sl.target_outcome = 'achieved' THEN 1 ELSE 0 END) as achieved_count,
                     SUM(CASE WHEN sl.target_outcome = 'not_achieved' THEN 1 ELSE 0 END) as unachieved_count,
                     SUM(CASE WHEN sl.handover_status = 'pending' THEN 1 ELSE 0 END) as pending_handovers
-                FROM departments d
-                LEFT JOIN shift_logs sl ON d.id = sl.department_id
-                WHERE d.is_active = 1
-                GROUP BY d.id, d.name, d.code
-                ORDER BY d.name ASC;
+                FROM main_departments md
+                LEFT JOIN (
+                    SELECT sl.id, sl.target_outcome, sl.handover_status,
+                           COALESCE(sd.main_department_id, sl.department_id) as resolved_main_dept_id
+                    FROM shift_logs sl
+                    LEFT JOIN sub_departments sd ON sl.sub_department_id = sd.id
+                ) sl ON sl.resolved_main_dept_id = md.id
+                WHERE md.is_active = 1
+                GROUP BY md.id, md.name
+                ORDER BY md.name ASC;
             """).fetchall()
 
             departments = [

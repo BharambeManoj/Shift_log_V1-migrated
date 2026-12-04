@@ -35,10 +35,11 @@ export function AppLayout() {
 
     const title = `Shift Handover from ${item.supervisor_name}`;
     const body = `${item.log_id} (${item.shift_date}) is waiting for your acknowledgement.`;
+    const base = import.meta.env.BASE_URL || '/shiftlogbook/';
     const options = {
       body,
-      icon: '/boschtab_logo.png',
-      badge: '/boschtab_logo.png',
+      icon: `${base}boschtab_logo.png`,
+      badge: `${base}boschtab_logo.png`,
       tag: `shift-handover-${item.id}`,
       renotify: true,
     };

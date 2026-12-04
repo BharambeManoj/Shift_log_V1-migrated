@@ -293,7 +293,7 @@ export function SupervisorDashboard({ mode }) {
       <div className="card relative overflow-hidden p-6 text-white shadow-lg border-0 bg-slate-900">
         <div
           className="absolute inset-0 bg-cover bg-center opacity-35"
-          style={{ backgroundImage: "url('/bosch-supergraphic.png')" }}
+          style={{ backgroundImage: `url('${import.meta.env.BASE_URL}bosch-supergraphic.png')` }}
         />
         <div className="absolute inset-0 bg-gradient-to-r from-slate-950/95 via-slate-900/80 to-slate-900/30 pointer-events-none" />
         <div className="absolute top-0 left-0 right-0 h-1 bosch-spectrum-bar" />

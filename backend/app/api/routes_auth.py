@@ -42,7 +42,7 @@ async def login(
         httponly=True,
         secure=settings.SESSION_SECURE_COOKIE,
         samesite=settings.SESSION_SAME_SITE,
-        path="/api",
+        path=settings.SESSION_COOKIE_PATH,
     )
 
     return AuthSuccessResponse(
@@ -66,7 +66,7 @@ async def logout(
 
     response.delete_cookie(
         key=settings.SESSION_COOKIE_NAME,
-        path="/api",
+        path=settings.SESSION_COOKIE_PATH,
         httponly=True,
         samesite=settings.SESSION_SAME_SITE,
     )

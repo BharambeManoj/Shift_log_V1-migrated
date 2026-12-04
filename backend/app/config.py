@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     # Security & Session Settings
     SECRET_KEY: str = "dev-insecure-secret-key-change-in-production-only-for-tests-32chars"
     SESSION_COOKIE_NAME: str = "shift_session_id"
+    SESSION_COOKIE_PATH: str = "/"
     SESSION_MAX_AGE_SECONDS: int = 43200  # 12 hours
     SESSION_SECURE_COOKIE: bool = False   # Set True in production over HTTPS
     SESSION_SAME_SITE: str = "lax"

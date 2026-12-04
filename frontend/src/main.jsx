@@ -10,7 +10,24 @@ ReactDOM.createRoot(document.getElementById('root')).render(
 );
 
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  window.addEventListener('load', async () => {
+    try {
+      const registrations = await navigator.serviceWorker.getRegistrations();
+      const rootScope = `${window.location.origin}/`;
+      await Promise.all(
+        registrations
+          .filter((reg) => {
+            const scriptUrl = reg.active?.scriptURL || reg.waiting?.scriptURL || reg.installing?.scriptURL || '';
+            return reg.scope === rootScope && scriptUrl.endsWith('/sw.js');
+          })
+          .map((reg) => reg.unregister())
+      );
+    } catch {
+      // Ignore legacy SW cleanup errors
+    }
+
+    navigator.serviceWorker
+      .register('/shiftlogbook/sw.js', { scope: '/shiftlogbook/' })
+      .catch(() => {});
   });
 }

@@ -79,7 +79,7 @@ function RoleDefaultRedirect() {
 export default function App() {
   return (
     <AuthProvider>
-      <BrowserRouter>
+      <BrowserRouter basename="/shiftlogbook">
         <Routes>
           {/* Default Root Route -> Redirects Admin to /admin and Supervisor to /supervisor */}
           <Route path="/" element={<RoleDefaultRedirect />} />

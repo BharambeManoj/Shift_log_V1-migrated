@@ -17,7 +17,18 @@ class ApiError extends Error {
   }
 }
 
-  // Loads /bosch-logo.svg and converts it to a high-DPI PNG data URL for Outlook inline CID embedding
+const BASE_URL = (import.meta.env.BASE_URL || '/shiftlogbook/').replace(/\/+$/, '');
+const buildUrl = (endpoint) => {
+  if (!endpoint) return BASE_URL || '/';
+  if (/^https?:\/\//i.test(endpoint)) return endpoint;
+  if (BASE_URL && (endpoint === BASE_URL || endpoint.startsWith(`${BASE_URL}/`))) {
+    return endpoint;
+  }
+  const normalized = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  return `${BASE_URL}${normalized}`;
+};
+
+  // Loads /shiftlogbook/bosch-logo.svg and converts it to a high-DPI PNG data URL for Outlook inline CID embedding
 let cachedBoschLogoPng = null;
 const getBoschLogoPngBase64 = () => {
   if (cachedBoschLogoPng) return Promise.resolve(cachedBoschLogoPng);
@@ -41,7 +52,7 @@ const getBoschLogoPngBase64 = () => {
       }
     };
     img.onerror = () => resolve(null);
-    img.src = '/bosch-logo.svg';
+    img.src = buildUrl('/bosch-logo.svg');
   });
 };
 
@@ -81,7 +92,7 @@ async function request(endpoint, options = {}) {
 
   let response;
   try {
-    response = await fetch(endpoint, config);
+    response = await fetch(buildUrl(endpoint), config);
   } catch (networkErr) {
     throw new ApiError('Unable to connect to the server. Please verify network connectivity.', 0, null);
   }
@@ -147,7 +158,7 @@ export const api = {
   acknowledgeHandover: (sourceId, payload) => request(`/api/shift-logs/${sourceId}/acknowledge`, { method: 'POST', body: JSON.stringify(payload) }),
   downloadShiftLogEml: async (id) => {
     const logoPngBase64 = await getBoschLogoPngBase64();
-    const res = await fetch(`/api/shift-logs/${id}/email-eml`, {
+    const res = await fetch(buildUrl(`/api/shift-logs/${id}/email-eml`), {
       method: 'POST',
       credentials: 'include',
       headers: {

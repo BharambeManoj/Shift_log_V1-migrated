@@ -14,7 +14,7 @@ Transfer ONLY modified and newly created files to /opt/shiftlog on the Linux VM.
 Do NOT transfer the complete project. Do NOT overwrite .env, database files, or systemd/service configs.
 
 LAST UPDATED:
-2026-11-26 17:40:00 IST
+2026-12-04 12:14:00 IST
 
 --------------------------------------------------
 SECTION 1: MODIFIED FILES
@@ -56,14 +56,25 @@ SECTION 1: MODIFIED FILES
    - Dependencies: `backend/app/services/shift_service.py`.
    - Deployment/restart requirement: Requires backend service restart (`sudo systemctl restart shiftlog`).
 
-2. main.py
-   - Local source path:  C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\backend\app\main.py
-   - VM destination path: /opt/shiftlog/backend/app/main.py
+1e. admin_service.py
+   - Local source path:  C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\backend\app\services\admin_service.py
+   - VM destination path: /opt/shiftlogbook/backend/app/services/admin_service.py
    - Modification description:
-     Updated favicon routes (`/boschtab_logo.png`, `/favicon.svg`, `/favicon.ico`) and added PWA routes (`/manifest.webmanifest` with `application/manifest+json` and `/sw.js` with `Service-Worker-Allowed: /`).
-   - Reason for transfer: Implements browser tab logo and Desktop PWA support.
-   - Dependencies: `frontend/dist/boschtab_logo.png`, `frontend/dist/manifest.webmanifest`, `frontend/dist/sw.js`.
-   - Deployment/restart requirement: Requires backend service restart (`sudo systemctl restart shiftlog`).
+     Updated `get_dashboard_stats()` Departmental Operations query to read from `main_departments` (`is_active = 1`) instead of legacy `departments`, resolving logs via `COALESCE(sd.main_department_id, sl.department_id)`.
+   - Reason for transfer: Displays all active main departments in Admin Dashboard Departmental Operations.
+   - Dependencies: None.
+   - Deployment/restart requirement: Requires backend service restart (`sudo systemctl restart shiftlogbook`).
+
+2. main.py, config.py, routes_auth.py (LogiHub /shiftlogbook/ Sub-Path & Cookie Compatibility)
+   - Local source paths:
+     * C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\backend\app\main.py
+     * C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\backend\app\config.py
+     * C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\backend\app\api\routes_auth.py
+   - Modification description:
+     * `config.py`: Added `SESSION_COOKIE_PATH` (default `"/"`, set `SESSION_COOKIE_PATH=/shiftlogbook/` in production `.env` for LogiHub).
+     * `routes_auth.py`: Uses `settings.SESSION_COOKIE_PATH` on `set_cookie` and `delete_cookie` (fixes `401` on `/shiftlogbook/api/*` caused by hardcoded `path="/api"`).
+     * `main.py`: Updated favicon/PWA routes (`/boschtab_logo.png`, `/pwa-192x192.png`, `/pwa-512x512.png`, `/manifest.webmanifest`, `/sw.js`) and added `Cache-Control: no-cache` on SPA `index.html` fallback.
+   - Deployment/restart requirement: Set `SESSION_COOKIE_PATH=/shiftlogbook/` in production `.env` and restart `shiftlogbook.service`.
 
 3. connection.py
    - Local source path:  C:\Users\bhara\Desktop\VM\Shift_log_V1-migrated\backend\app\database\connection.py
